@@ -115,7 +115,10 @@ fun ToolsSheet(nav: Nav, open: (String) -> Unit, overlay: (String) -> Unit, clos
             ToolRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Agregar a playlist") { close(); Ui.askPlaylist = s }
             ToolRow(if (Ui.isFav(s)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 if (Ui.isFav(s)) "Quitar de Favoritas" else "Añadir a Favoritas") { Ui.toggleFav(ctx, s) }
-            if (s.online) ToolRow(Icons.Rounded.Download, "Descargar") { close(); Ui.askDownload = s }
+            val local = localCopy(s)
+            if (s.online && local == null) ToolRow(Icons.Rounded.Download, "Descargar") { close(); Ui.askDownload = s }
+            if (local != null && local.downloaded && local.mediaId == 0L) ToolRow(Icons.Rounded.SaveAlt, "Guardar en el dispositivo") { close(); saveToDevice(ctx, local) }
+            if (local != null) ToolRow(Icons.Rounded.Delete, "Eliminar del teléfono") { close(); Ui.askDelete = local }
         }
         Group {
             ToolRow(Icons.Rounded.GraphicEq, "Ecualizador") { open("eq") }

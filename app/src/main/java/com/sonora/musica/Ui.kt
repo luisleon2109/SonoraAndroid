@@ -101,6 +101,7 @@ object Ui {
 
     var askDownload by mutableStateOf<Song?>(null)
     var askPlaylist by mutableStateOf<Song?>(null)
+    var askDelete by mutableStateOf<Song?>(null)
     var theme by mutableStateOf("system")
         private set
     var sortBy by mutableStateOf(SortBy.ADDED)

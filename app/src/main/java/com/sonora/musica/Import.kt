@@ -155,6 +155,16 @@ object CsvImport {
     }
 }
 
+class SessionExpired : IOException("Tu sesión de YouTube Music caducó. Vuelve a iniciar sesión.")
+
+/** Mensaje en español para mostrar, sin detalles técnicos de Java. */
+fun friendly(e: Throwable): String = when (e) {
+    is java.net.UnknownHostException, is java.net.SocketException, is java.io.InterruptedIOException, is javax.net.ssl.SSLException ->
+        "Sin conexión. Revisa tu internet e inténtalo de nuevo."
+    is IOException -> e.message ?: "No se pudo completar. Inténtalo de nuevo."
+    else -> "YouTube Music respondió algo inesperado. Inténtalo de nuevo."
+}
+
 data class MusicPlaylist(val id: String, val name: String, val detail: String, val art: String?)
 
 /**
@@ -165,6 +175,7 @@ class YouTubeMusic(private val cookie: String?) {
     private val origin = "https://music.youtube.com"
 
     private fun post(endpoint: String, body: JSONObject, query: String = ""): JSONObject {
+        YouTube.ready() // sin esto NewPipe no tiene con qué conectarse (NullPointerException)
         val version = YoutubeParsingHelper.getYoutubeMusicClientVersion()
         body.put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", version).put("hl", "es")))
         val request = okhttp3.Request.Builder()
@@ -177,9 +188,9 @@ class YouTubeMusic(private val cookie: String?) {
             authorization(cookie, System.currentTimeMillis() / 1000)?.let { request.header("Authorization", it).header("X-Goog-AuthUser", "0") }
         }
         Http.client.newCall(request.build()).execute().use { r ->
-            if (r.code == 401 || r.code == 403) throw IOException("La sesión caducó. Vuelve a conectar tu cuenta.")
+            if (r.code == 401 || r.code == 403) throw SessionExpired()
             if (!r.isSuccessful) throw IOException("YouTube Music respondió ${r.code}")
-            return JSONObject(r.body!!.string())
+            return JSONObject(r.body?.string().orEmpty().ifEmpty { "{}" })
         }
     }
 
@@ -230,12 +241,8 @@ class YouTubeMusic(private val cookie: String?) {
         return out.distinctBy { it.id }
     }
 
-    /** Nombre y foto de la cuenta conectada, o null si no hay sesión. */
-    fun account(): Pair<String, String>? {
-        val header = findAll(post("account/account_menu", JSONObject()), "activeAccountHeaderRenderer").firstOrNull() ?: return null
-        val name = header.optJSONObject("accountName")?.let { text(it) } ?: return null
-        return name to thumbnail(header.optJSONObject("accountPhoto")).orEmpty()
-    }
+    /** Nombre y foto de la cuenta conectada; cualquiera puede venir vacío. */
+    fun account(): Pair<String, String> = parseAccount(post("account/account_menu", JSONObject()))
 
     companion object {
         /** Firma que la web de Google añade a cada petición con sesión. */
@@ -246,9 +253,17 @@ class YouTubeMusic(private val cookie: String?) {
             return "SAPISIDHASH ${seconds}_" + hash.joinToString("") { "%02x".format(it) }
         }
 
+        internal fun parseAccount(response: JSONObject): Pair<String, String> {
+            val header = findAll(response, "activeAccountHeaderRenderer").firstOrNull()
+            if (header == null && Regex("\"logged_in\",\"value\":\"0\"|\"value\":\"0\",\"key\":\"logged_in\"").containsMatchIn(response.toString()))
+                throw SessionExpired()
+            val name = header?.optJSONObject("accountName")?.let { text(it) }.orEmpty()
+            return name to thumbnail(header?.optJSONObject("accountPhoto")).orEmpty()
+        }
+
         private fun runs(o: JSONObject?): List<String> {
             val runs = o?.optJSONArray("runs") ?: return emptyList()
-            return (0 until runs.length()).map { runs.getJSONObject(it).optString("text") }
+            return (0 until runs.length()).map { runs.optJSONObject(it)?.optString("text").orEmpty() }
         }
 
         private fun text(o: JSONObject) = runs(o).joinToString("").ifEmpty { o.optString("simpleText") }

@@ -2,6 +2,7 @@ package com.sonora.musica
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
@@ -101,6 +102,24 @@ class FeatureTest {
         assertEquals(3, presetFor("Alternative Rock", presets))
         assertEquals(5, presetFor("Hip-Hop", presets))
         assertEquals(-1, presetFor("Podcast", presets))
+    }
+
+    @Test fun eliminarDescargaPrivadaBorraArchivoYRegistro() = runBlocking {
+        val file = java.io.File(Downloads.library(ctx), "abc.m4a").apply { writeText("x") }
+        Downloads.add(ctx, Download(videoId = "abc", title = "T", artist = "A", durationMs = 1, path = file.absolutePath, thumb = null, video = false, added = 1))
+        val song = Downloads.songs(ctx).first().single()
+        assertEquals(true, song.downloaded)
+        assertEquals(0L, song.mediaId) // aún no está en el dispositivo
+        assertEquals(Deletion.Done, Downloads.delete(ctx, song))
+        assertEquals(false, file.exists())
+        assertEquals(0, SonoraDb.get(ctx).downloads().list().size)
+    }
+
+    @Test fun respuestaDeCuentaIncompleta() {
+        assertEquals("" to "", YouTubeMusic.parseAccount(org.json.JSONObject("{}")))
+        assertEquals("" to "", YouTubeMusic.parseAccount(org.json.JSONObject("""{"a":{"activeAccountHeaderRenderer":{}}}""")))
+        val expired = org.json.JSONObject("""{"p":[{"key":"logged_in","value":"0"}]}""")
+        assert(runCatching { YouTubeMusic.parseAccount(expired) }.exceptionOrNull() is SessionExpired)
     }
 
     @Test fun firmaDeSesion() {

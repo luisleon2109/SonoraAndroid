@@ -240,7 +240,7 @@ fun SettingsScreen(nav: Nav) {
                 Switched("Descargar al marcar favorito", Config.downloadOnFavorite.value) { Config.downloadOnFavorite.value = it }
                 Choice("Calidad de audio", listOf(AudioQuality.LOW to "Baja ~65", AudioQuality.NORMAL to "Normal ~128", AudioQuality.HIGH to "Alta"), Config.audioQuality,
                     "En .m4a YouTube suele ofrecer ~48 o ~128 kbps") { Config.quality.value = it.name }
-                Text("Se guardan en Music/Sonora y Movies/Sonora", color = mu(), fontSize = 13.sp)
+                Text("Las descargas quedan dentro de Sonora. Con ⋮ › Guardar en el dispositivo se copian a Music/Sonora o Movies/Sonora.", color = mu(), fontSize = 13.sp)
             }
         }
 

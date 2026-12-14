@@ -50,17 +50,30 @@ object Account {
 
     fun check() { connected = cookie() != null }
 
-    suspend fun refresh(ctx: Context) {
+    /** Devuelve false si la sesión ya no sirve y hay que iniciar otra vez. */
+    suspend fun refresh(ctx: Context): Boolean {
         check()
-        val cookie = cookie() ?: return
-        try {
-            val account = withContext(Dispatchers.IO) { YouTubeMusic(cookie).account() }
-            Config.accountName.value = account?.first.orEmpty()
-            Config.accountPhoto.value = account?.second.orEmpty()
-            if (account == null) toast(ctx, "YouTube Music no reconoció la sesión")
+        val cookie = cookie() ?: return expired(ctx)
+        return try {
+            val (name, photo) = withContext(Dispatchers.IO) { YouTubeMusic(cookie).account() }
+            Config.accountName.value = name
+            Config.accountPhoto.value = photo
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: SessionExpired) {
+            expired(ctx)
         } catch (e: Exception) {
-            toast(ctx, "No pude leer tu cuenta: ${e.message}")
+            toast(ctx, friendly(e))
+            true
         }
+    }
+
+    /** Borra la sesión vieja para que el WebView pida los datos de nuevo. */
+    private fun expired(ctx: Context): Boolean {
+        signOut()
+        toast(ctx, "Tu sesión de YouTube Music caducó. Vuelve a iniciar sesión.")
+        return false
     }
 
     fun signOut() {
@@ -89,10 +102,8 @@ object Importer {
                 toast(app, if (lists.size == 1) "“${lists[0].name}” importada: $total canciones" else "${lists.size} listas importadas: $total canciones")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: IOException) {
-                toast(app, e.message ?: "No se pudo importar. Revisa tu conexión.")
             } catch (e: Exception) {
-                toast(app, "No se pudo importar: ${e.message}")
+                toast(app, friendly(e))
             } finally {
                 busy = null
             }
@@ -137,7 +148,7 @@ fun ImportScreen(nav: Nav) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "No se pudieron cargar tus playlists"
+            error = friendly(e)
         }
     }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -170,7 +181,7 @@ fun ImportScreen(nav: Nav) {
             EmptyBox("No se pudo cargar", error!!)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 TextButton(onClick = { attempt++ }) { Text("Reintentar", color = Accent) }
-                TextButton(onClick = { nav.open(Scr.Login) }) { Text("Iniciar sesión otra vez", color = Accent) }
+                TextButton(onClick = { Account.signOut(); nav.open(Scr.Login) }) { Text("Iniciar sesión otra vez", color = Accent) }
             }
         } else if (playlists == null) item {
             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
@@ -277,7 +288,7 @@ fun AccountCard(connect: () -> Unit) {
             Avatar(Config.accountPhoto.value, Config.accountName.value, 44.dp)
             Spacer(Modifier.width(12.dp))
             Text(Config.accountName.value.ifBlank { "Cuenta conectada" }, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton(onClick = { scope.launch { Account.refresh(ctx) } }) { Icon(Icons.Rounded.Refresh, "Refrescar cuenta", tint = Accent) }
+            IconButton(onClick = { scope.launch { if (!Account.refresh(ctx)) connect() } }) { Icon(Icons.Rounded.Refresh, "Refrescar cuenta", tint = Accent) }
             IconButton(onClick = { Account.signOut() }) { Icon(Icons.Rounded.Logout, "Cerrar sesión", tint = Accent) }
         } else {
             Text("Sin conectar", color = mu(), modifier = Modifier.weight(1f))

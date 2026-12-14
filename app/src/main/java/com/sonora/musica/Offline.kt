@@ -2,6 +2,8 @@ package com.sonora.musica
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
 import android.content.ContentValues
 import android.media.MediaScannerConnection
 import android.os.Environment
@@ -47,15 +49,25 @@ import java.util.concurrent.TimeUnit
 
 /* Descargas en segundo plano y biblioteca sin conexión. */
 
+/** Resultado de borrar: a veces Android pide que el usuario lo confirme. */
+sealed class Deletion {
+    object Done : Deletion()
+    object Failed : Deletion()
+    class NeedsConsent(val request: IntentSender) : Deletion()
+}
+
 /** Una descarga en curso o fallida. */
 data class Job(val id: UUID, val videoId: String, val video: Boolean, val title: String, val percent: Int, val error: String?, val batch: Boolean)
 
 object Downloads {
     private const val TAG = "descarga"
     private const val FOLDER = "Sonora"
-    private val migrating = Mutex()
+    private val exporting = Mutex()
 
     private fun dao(ctx: Context) = SonoraDb.get(ctx).downloads()
+
+    /** Las descargas viven aquí: privadas, invisibles para otros reproductores. */
+    fun library(ctx: Context) = File(ctx.filesDir, "musica").apply { mkdirs() }
 
     /** Carpeta privada: archivos temporales y carátulas. */
     fun dir(ctx: Context) = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "descargas").apply { mkdirs() }
@@ -131,25 +143,29 @@ object Downloads {
 
     private fun mediaId(d: Download) = if (d.path.startsWith("content:")) Uri.parse(d.path).lastPathSegment?.toLongOrNull() else null
 
+    /** La dirección pública de una descarga (la propia si es antigua, o la exportada). */
+    private fun publicUri(d: Download) = if (d.path.startsWith("content:")) d.path else d.exported
+
     private fun toSongs(ctx: Context, list: List<Download>): List<Song> {
-        val audio = names(ctx, false, list.filter { !it.video }.mapNotNull { mediaId(it) })
-        val video = names(ctx, true, list.filter { it.video }.mapNotNull { mediaId(it) })
+        fun ids(video: Boolean) = list.filter { it.video == video }.mapNotNull { publicUri(it)?.let { u -> Uri.parse(u).lastPathSegment?.toLongOrNull() } }
+        val audio = names(ctx, false, ids(false))
+        val video = names(ctx, true, ids(true))
         return list.mapNotNull { d ->
-            val media = mediaId(d)
-            val uri = if (media == null) {
-                if (!File(d.path).exists()) return@mapNotNull null
-                Uri.fromFile(File(d.path))
-            } else {
-                // el nombre debe coincidir: tras reinstalar, un id antiguo puede ser de otro archivo
-                val name = (if (d.video) video else audio)[media] ?: return@mapNotNull null
-                if (!name.startsWith(fileBase(d.artist, d.title).take(40))) return@mapNotNull null
-                Uri.parse(d.path)
+            // el nombre debe coincidir: tras reinstalar, un id antiguo puede ser de otro archivo
+            val media = publicUri(d)?.let { Uri.parse(it).lastPathSegment?.toLongOrNull() }
+                ?.takeIf { (if (d.video) video else audio)[it]?.startsWith(fileBase(d.artist, d.title).take(40)) == true }
+            val private = !d.path.startsWith("content:") && File(d.path).exists()
+            val uri = when {
+                private -> Uri.fromFile(File(d.path))
+                media != null -> Uri.parse(publicUri(d))
+                else -> return@mapNotNull null
             }
             Song(
                 id = -d.rowId, title = d.title, artist = d.artist, album = "", albumId = -d.rowId,
                 duration = d.durationMs, added = d.added, track = 0, year = 0, uri = uri,
                 remoteId = d.videoId, artUrl = d.thumb, video = d.video, modified = d.added,
-                folder = if (d.video) "Movies/$FOLDER" else "Music/$FOLDER", mediaId = media ?: 0
+                folder = if (media == null) "En la app" else if (d.video) "Movies/$FOLDER" else "Music/$FOLDER",
+                mediaId = media ?: 0 // 0 = solo dentro de la app
             )
         }
     }
@@ -158,44 +174,69 @@ object Downloads {
     fun songs(ctx: Context): Flow<List<Song>> =
         dao(ctx).all().combine(Library.changes) { list, _ -> toSongs(ctx, list) }.flowOn(Dispatchers.IO)
 
-    /** Pasa las descargas privadas de la versión anterior a las carpetas públicas. */
-    suspend fun migrate(ctx: Context) = withContext(Dispatchers.IO + NonCancellable) {
-        // si se interrumpiera a medias quedarían archivos duplicados
-        migrating.withLock { for (d in dao(ctx).list()) {
-            if (d.path.startsWith("content:")) continue
-            val file = File(d.path)
-            if (!file.exists()) continue
+    /** Copia una descarga privada a la carpeta pública del teléfono. false si no se pudo. */
+    suspend fun export(ctx: Context, song: Song): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+        exporting.withLock {
+            val d = dao(ctx).byId(-song.id) ?: return@withLock false
+            if (toSongs(ctx, listOf(d)).any { it.mediaId > 0 }) return@withLock true // ya estaba
             try {
-                val uri = publish(ctx, file, fileBase(d.artist, d.title), d.video)
-                dao(ctx).setPath(d.rowId, uri.toString())
-                file.delete()
-            } catch (_: Exception) {} // se queda donde está y se reintenta la próxima vez
-        } }
+                val uri = publish(ctx, File(d.path), fileBase(d.artist, d.title), d.video)
+                dao(ctx).setExported(d.rowId, uri.toString())
+                true
+            } catch (_: Exception) { false }
+        }
     }
 
     suspend fun add(ctx: Context, d: Download) = dao(ctx).insert(d)
 
-    /** Devuelve false si Android no permite borrar el archivo. */
-    suspend fun delete(ctx: Context, song: Song): Boolean = withContext(Dispatchers.IO) {
-        val d = dao(ctx).byId(-song.id) ?: return@withContext false
-        try {
-            if (d.path.startsWith("content:")) ctx.contentResolver.delete(Uri.parse(d.path), null, null)
-            else File(d.path).delete()
-        } catch (_: SecurityException) {
-            return@withContext false
+    suspend fun markExported(ctx: Context, videoId: String, video: Boolean, uri: Uri) {
+        dao(ctx).list().firstOrNull { it.videoId == videoId && it.video == video }?.let { dao(ctx).setExported(it.rowId, uri.toString()) }
+    }
+
+    /**
+     * Borra la canción del teléfono: la copia pública (MediaStore) y la privada.
+     * La pública va primero: si el usuario no da permiso, no se borra nada.
+     */
+    suspend fun delete(ctx: Context, song: Song): Deletion = withContext(Dispatchers.IO) {
+        val d = if (song.id < 0) dao(ctx).byId(-song.id) ?: return@withContext Deletion.Done else null
+        // solo la copia que de verdad es esta canción (mediaId verificado por nombre)
+        val public = when {
+            d == null -> song.uri
+            song.mediaId > 0 -> publicUri(d)?.let { Uri.parse(it) }
+            else -> null
         }
-        d.thumb?.let { File(it).delete() }
-        dao(ctx).delete(d.rowId)
-        true
+        if (public != null) {
+            val result = deletePublic(ctx, public)
+            if (result != Deletion.Done) return@withContext result
+        }
+        if (d != null) {
+            if (!d.path.startsWith("content:")) File(d.path).delete()
+            d.thumb?.let { File(it).delete() }
+            dao(ctx).delete(d.rowId)
+        }
+        Deletion.Done
+    }
+
+    private fun deletePublic(ctx: Context, uri: Uri): Deletion {
+        fun exists() = ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true
+        return try {
+            if (ctx.contentResolver.delete(uri, null, null) > 0 || !exists()) Deletion.Done else Deletion.Failed
+        } catch (e: SecurityException) {
+            when {
+                Build.VERSION.SDK_INT >= 30 -> Deletion.NeedsConsent(MediaStore.createDeleteRequest(ctx.contentResolver, listOf(uri)).intentSender)
+                Build.VERSION.SDK_INT == 29 && e is RecoverableSecurityException -> Deletion.NeedsConsent(e.userAction.actionIntent.intentSender)
+                else -> Deletion.Failed
+            }
+        } catch (_: Exception) { Deletion.Failed }
     }
 
     /** lane >= 0: parte de una descarga en lote; las de un mismo carril van una tras otra. */
-    fun start(ctx: Context, s: Song, video: Boolean, lane: Int = -1) {
+    fun start(ctx: Context, s: Song, video: Boolean, lane: Int = -1, toDevice: Boolean = false) {
         val videoId = s.remoteId ?: return
         val batch = lane >= 0
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf("videoId" to videoId, "title" to s.title, "artist" to s.artist,
-                "duration" to s.duration, "thumb" to s.artUrl, "video" to video, "batch" to batch))
+                "duration" to s.duration, "thumb" to s.artUrl, "video" to video, "batch" to batch, "device" to toDevice))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(if (Config.wifiOnly.value) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
             .addTag(TAG)
@@ -249,9 +290,10 @@ object Downloads {
             } catch (_: Exception) { 0L }
             if (length > 0 && (d.durationMs <= 0 || length >= d.durationMs * 9 / 10 - 2000)) continue
             val song = Song(-d.rowId, d.title, d.artist, "", -d.rowId, d.durationMs, d.added, 0, 0, Uri.EMPTY, d.videoId, d.thumb)
-            try { if (d.path.startsWith("content:")) ctx.contentResolver.delete(Uri.parse(d.path), null, null) else File(d.path).delete() } catch (_: Exception) {}
+            try { publicUri(d)?.let { ctx.contentResolver.delete(Uri.parse(it), null, null) } } catch (_: Exception) {}
+            if (!d.path.startsWith("content:")) File(d.path).delete()
             dao(ctx).delete(d.rowId)
-            start(ctx, song, d.video)
+            start(ctx, song, d.video, toDevice = publicUri(d) != null)
             repaired++
         }
         repaired
@@ -260,9 +302,10 @@ object Downloads {
     /** Cambia título y artista, y el nombre del archivo. */
     suspend fun rename(ctx: Context, song: Song, title: String, artist: String): Boolean = withContext(Dispatchers.IO) {
         val d = dao(ctx).byId(-song.id) ?: return@withContext false
-        if (d.path.startsWith("content:")) try {
+        val public = publicUri(d)
+        if (public != null && song.mediaId > 0) try {
             val name = fileBase(artist, title) + if (d.video) ".mp4" else ".m4a"
-            ctx.contentResolver.update(Uri.parse(d.path), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+            ctx.contentResolver.update(Uri.parse(public), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
         } catch (_: Exception) {
             return@withContext false
         }
@@ -314,7 +357,8 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                     ?: return@withContext fail("Este video no tiene un formato descargable")
                 YouTube.fetch(media, part, { d, t -> progress(title, d, t, 0, 95) }, { isStopped })
             }
-            val saved = Downloads.publish(ctx, part, Downloads.fileBase(artist, title), video)
+            val saved = File(Downloads.library(ctx), "$key.$ext")
+            part.copyTo(saved, overwrite = true)
 
             val thumb = File(dir, "$key-$ext.jpg")
             inputData.getString("thumb")?.let { url ->
@@ -326,10 +370,14 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             }
             Downloads.add(ctx, Download(
                 videoId = videoId, title = title, artist = artist,
-                durationMs = inputData.getLong("duration", 0), path = saved.toString(),
+                durationMs = inputData.getLong("duration", 0), path = saved.absolutePath,
                 thumb = thumb.takeIf { it.exists() }?.absolutePath, video = video,
                 added = System.currentTimeMillis() / 1000
             ))
+            // al reparar una canción que estaba en el dispositivo, vuelve a quedar allí
+            if (inputData.getBoolean("device", false)) try {
+                Downloads.publish(ctx, saved, Downloads.fileBase(artist, title), video).let { Downloads.markExported(ctx, videoId, video, it) }
+            } catch (_: Exception) {}
             Result.success()
         } catch (e: IOException) {
             YouTube.forget(videoId) // el siguiente intento pide un enlace nuevo

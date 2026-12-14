@@ -189,7 +189,6 @@ fun SonoraApp() {
 @Composable
 private fun LibraryData() {
     val ctx = LocalContext.current.applicationContext
-    LaunchedEffect(Unit) { Downloads.migrate(ctx) }
     LaunchedEffect(Unit) { Downloads.songs(ctx).collect { Ui.downloads = it } }
     LaunchedEffect(Unit) { Downloads.jobs(ctx).collect { Ui.jobs = it } }
     LaunchedEffect(Unit) { SonoraDb.get(ctx).library().playlists().collect { Ui.playlists = it } }
@@ -301,6 +300,7 @@ fun MainScaffold() {
         if (Ui.carRequested) { overlay = "car"; Ui.carRequested = false }
     }
     DownloadDialog()
+    DeleteDialog()
     AddToPlaylistDialog()
 
     var bottom by remember { mutableIntStateOf(0) }
@@ -468,13 +468,7 @@ fun SongMenu(s: Song, nav: Nav, tint: Color) {
                 onClick = { open = false; nav.open(Scr.ArtistD(s.artist)) })
             if (s.online) DropdownMenuItem(text = { Text("Descargar") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
                 onClick = { open = false; Ui.askDownload = s })
-            if (s.downloaded) {
-                DropdownMenuItem(text = { Text("Eliminar descarga") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                    onClick = {
-                        open = false; Ui.removeFromQueue(s.id)
-                        io.launch { if (!Downloads.delete(ctx.applicationContext, s)) toast(ctx, "Android no permite borrar ese archivo desde aquí") }
-                    })
-            }
+            DeviceItems(s) { open = false }
             if (s.remoteId == null && !s.video) DropdownMenuItem(text = { Text("Ir al álbum") }, leadingIcon = { Icon(Icons.Rounded.Album, null) },
                 onClick = { open = false; nav.open(Scr.AlbumD(s.albumId)) })
         }

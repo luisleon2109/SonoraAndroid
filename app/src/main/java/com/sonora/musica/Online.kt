@@ -100,6 +100,9 @@ object YouTube {
         NewPipe.init(OkDownloader, Localization("es", "ES"), ContentCountry("US"))
     }
 
+    /** El motor se configura al usar este objeto; llamar antes de tocar NewPipe desde fuera. */
+    fun ready() = Unit
+
     private fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
 
     /**

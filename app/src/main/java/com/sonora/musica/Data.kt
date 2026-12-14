@@ -30,7 +30,9 @@ data class Download(
     val path: String,
     val thumb: String?,
     val video: Boolean,
-    val added: Long
+    val added: Long,
+    /** Copia pública en MediaStore, si se guardó en el dispositivo. */
+    val exported: String? = null
 )
 
 /** Referencia a una canción que sigue sirviendo aunque cambie de sitio (teléfono, descarga u online). */
@@ -104,6 +106,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET title = :title, artist = :artist WHERE rowId = :rowId")
     suspend fun rename(rowId: Long, title: String, artist: String)
 
+    @Query("UPDATE downloads SET exported = :uri WHERE rowId = :rowId")
+    suspend fun setExported(rowId: Long, uri: String)
+
     @Query("UPDATE downloads SET path = :path WHERE rowId = :rowId")
     suspend fun setPath(rowId: Long, path: String)
 
@@ -166,6 +171,9 @@ interface LibraryDao {
     @Insert suspend fun insert(p: Playlist): Long
     @Insert suspend fun insert(i: PlaylistItem)
 
+    @Query("DELETE FROM playlist_items WHERE songId = :songId AND remoteId IS NULL")
+    suspend fun forgetSong(songId: Long)
+
     @Query("DELETE FROM playlists WHERE id = :id")
     suspend fun deletePlaylist(id: Long)
 
@@ -184,7 +192,7 @@ interface LibraryDao {
     suspend fun deleteBookmark(markId: Long)
 }
 
-@Database(entities = [Download::class, Playlist::class, PlaylistItem::class, Bookmark::class, Favorite::class, Play::class], version = 3, exportSchema = false)
+@Database(entities = [Download::class, Playlist::class, PlaylistItem::class, Bookmark::class, Favorite::class, Play::class], version = 4, exportSchema = false)
 abstract class SonoraDb : RoomDatabase() {
     abstract fun downloads(): DownloadDao
     abstract fun library(): LibraryDao
@@ -211,10 +219,16 @@ abstract class SonoraDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `exported` TEXT")
+            }
+        }
+
         @Volatile private var instance: SonoraDb? = null
         fun get(ctx: Context): SonoraDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(ctx.applicationContext, SonoraDb::class.java, "sonora.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
         }
     }
 }

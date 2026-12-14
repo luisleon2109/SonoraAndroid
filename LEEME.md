@@ -16,7 +16,9 @@ Es una app con diseño al estilo Apple Music que reproduce las canciones que ya 
 ## Online y sin conexión
 - **Buscar › En línea:** busca sin cuentas ni llaves de API. Los resultados suenan en segundo plano.
 - En el reproductor puedes cambiar entre **Audio** y **Video** (hasta 720p).
-- **Descargar** guarda en `Música/Sonora` (.m4a) o `Movies/Sonora` (.mp4). Otros reproductores los ven y no se borran al desinstalar.
+- **Descargar** guarda dentro de Sonora: se escucha sin conexión, otros reproductores no lo ven y se borra al desinstalar.
+- **⋮ › Guardar en el dispositivo** copia esa canción a `Music/Sonora` (o `Movies/Sonora`), donde sí se conserva.
+- **⋮ › Eliminar del teléfono** borra todas las copias de la canción.
 - El motor es [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (licencia GPLv3: si compartes la app, debes compartir su código). Si YouTube cambia y deja de funcionar, sube la versión en `app/build.gradle.kts`.
 - Descargar de YouTube va contra sus condiciones de uso. Úsalo con contenido que tengas derecho a guardar.
 
@@ -28,7 +30,7 @@ Es una app con diseño al estilo Apple Music que reproduce las canciones que ya 
 
 ## Listas, ajustes y copia
 - **Importar listas:** tu cuenta de YouTube Music, enlaces de YouTube, Deezer o Spotify (Spotify entrega solo las primeras 100) y CSV o ZIP de Exportify. Las canciones importadas se buscan en YouTube al sonar o descargarse, así que alguna puede no ser la versión exacta.
-- **Descargar todo** baja una lista entera a `Music/Sonora`.
+- **Descargar todo** baja una lista entera dentro de Sonora.
 - **Ajustes:** reproducción, apariencia, sonido, descargas, video, mantenimiento, copia de seguridad y cuentas.
 
 ## Cómo conseguir el APK (sin computadora potente)
