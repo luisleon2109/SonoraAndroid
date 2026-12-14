@@ -2,7 +2,7 @@ package com.sonora.musica
 
 import android.app.Activity
 import android.view.LayoutInflater
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -21,19 +21,23 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
-/** La animación termina aquí; el resto del video es el logo quieto. */
+/** Duración de la bienvenida; desde poco antes del final el video es el logo quieto. */
 private const val SPLASH_END_MS = 4800L
 
 /** De morado (abajo a la izquierda) a rojo coral (arriba a la derecha), pasando por magenta. */
@@ -69,11 +73,13 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
         onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
+    // completamente muda: sin audio, sin pedir el foco y sin tocar la música de otras apps
     val player = remember {
         ExoPlayer.Builder(ctx).build().apply {
+            volume = 0f
+            setAudioAttributes(AudioAttributes.DEFAULT, false)
+            trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
             setMediaItem(MediaItem.fromUri("android.resource://${ctx.packageName}/${R.raw.splash_sonora}"))
-            // si ya hay música sonando, la bienvenida va en silencio
-            if (Core.player?.isPlaying == true) volume = 0f
             prepare()
             play()
         }
@@ -104,15 +110,8 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
             .clickable(interactionSource = null, indication = null) {},
         contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            factory = { context ->
-                (LayoutInflater.from(context).inflate(R.layout.splash_player, null) as PlayerView).apply {
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    this.player = player
-                }
-            },
-            onRelease = { it.player = null },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 // los bordes de arriba y abajo se desvanecen en el degradado
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
@@ -122,6 +121,19 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
                         blendMode = BlendMode.DstIn
                     )
                 }
-        )
+        ) {
+            // el primer fotograma se ve de inmediato, mientras el video se prepara
+            Image(painterResource(R.drawable.splash_frame), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            AndroidView(
+                factory = { context ->
+                    (LayoutInflater.from(context).inflate(R.layout.splash_player, null) as PlayerView).apply {
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        this.player = player
+                    }
+                },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }

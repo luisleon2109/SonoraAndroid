@@ -2,6 +2,7 @@
 <resources>
     <style name="Theme.Sonora" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/splash_window</item>
-        <item name="android:windowSplashScreenBackground">#FF8A18B8</item>
+        <item name="android:windowSplashScreenBackground">#FFBC2466</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_no_icon</item>
     </style>
 </resources>

@@ -174,7 +174,10 @@ fun SonoraApp() {
     MaterialTheme(colorScheme = scheme) {
         LibraryData()
         Box(Modifier.fillMaxSize()) {
-            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
+            // la app se arma después del primer cuadro de la bienvenida, para no retrasarlo
+            var ready by remember { mutableStateOf(!splash) }
+            LaunchedEffect(Unit) { withFrameNanos {}; ready = true }
+            if (ready) Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
             AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(550))) {
                 SonoraSplashScreen { splash = false; Ui.splashDone = true }
             }
