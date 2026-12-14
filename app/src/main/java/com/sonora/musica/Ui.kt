@@ -1,6 +1,11 @@
 package com.sonora.musica
 
 import android.content.Context
+import androidx.media3.common.text.CueGroup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import android.os.Bundle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -22,7 +27,7 @@ import kotlin.random.Random
 data class QueueEntry(val index: Int, val id: Long, val key: String)
 
 enum class SortBy(val label: String, val ascendingByDefault: Boolean) {
-    ADDED("Más recientes", false), TITLE("Por nombre", true), MODIFIED("Por fecha", false), DURATION("Por duración", true)
+    ADDED("Más recientes", false), TITLE("Por nombre A–Z", true), MODIFIED("Por fecha", false), DURATION("Por duración", true)
 }
 
 /** Posición de cada canción en la lista original, para deshacer la mezcla. */
@@ -84,6 +89,16 @@ object Ui {
     var error by mutableStateOf<PlaybackException?>(null)
         private set
 
+    var favorites by mutableStateOf<List<Favorite>>(emptyList())
+    var plays by mutableStateOf<List<Play>>(emptyList())
+    /** El Bluetooth del coche se conectó: abrir el modo coche. */
+    var carRequested by mutableStateOf(false)
+    /** Canciones ya sonadas, antes de la actual en la cola. */
+    var history by mutableStateOf<List<QueueEntry>>(emptyList())
+        private set
+    var subtitle by mutableStateOf("")
+        private set
+
     var askDownload by mutableStateOf<Song?>(null)
     var askPlaylist by mutableStateOf<Song?>(null)
     var theme by mutableStateOf("system")
@@ -95,6 +110,9 @@ object Ui {
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = sync()
+        override fun onCues(cueGroup: CueGroup) {
+            subtitle = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+        }
     }
 
     fun attach(c: Player) {
@@ -121,6 +139,7 @@ object Ui {
         favs = p.getStringSet("favs", emptySet())!!.mapNotNull { it.toLongOrNull() }.toSet()
         shuffle = p.getBoolean("shuffle", false)
         theme = p.getString("theme", "system")!!
+        Config.load(ctx)
         sortBy = SortBy.entries.firstOrNull { it.name == p.getString("sort", null) } ?: SortBy.ADDED
         ascending = p.getBoolean("sort_asc", sortBy.ascendingByDefault)
     }
@@ -172,6 +191,9 @@ object Ui {
             }
         }
         upcoming = out
+        history = (maxOf(0, start - 30) until minOf(start, c.mediaItemCount)).map {
+            QueueEntry(it, c.getMediaItemAt(it).mediaId.toLongOrNull() ?: 0L, "antes:$it")
+        }
     }
 
     fun current(): Song? = currentId?.let { song(it) }
@@ -237,6 +259,9 @@ object Ui {
             }
         }
     }
+
+    /** Cómo sonará lo siguiente que se toque en la búsqueda. */
+    fun useVideo(video: Boolean) { videoMode = video }
 
     /** Cambia entre solo audio y video sin perder la posición. */
     fun changeVideoMode(video: Boolean) {
@@ -311,8 +336,28 @@ object Ui {
         Prefs.p(ctx).edit().putFloat("speed", newSpeed).putFloat("pitch", newPitch).apply()
     }
 
-    fun toggleFav(ctx: Context, id: Long) {
-        favs = if (id in favs) favs - id else favs + id
+    fun isFav(s: Song) = s.id in favs || (s.remoteId != null && favorites.any { it.song.remoteId == s.remoteId })
+
+    /** Favoritas de la biblioteca y las marcadas en YouTube. */
+    fun favoriteSongs(): List<Song> =
+        (songs.filter { it.id in favs } + favorites.mapNotNull { it.song.resolve(songs) }).distinctBy { it.id }
+
+    fun toggleFav(ctx: Context, s: Song) {
+        val add = !isFav(s)
+        val same = if (s.remoteId == null) setOf(s.id)
+            else favorites.filter { it.song.remoteId == s.remoteId }.map { it.song.songId }.toSet() + s.id
+        favs = if (add) favs + s.id else favs - same
         Prefs.p(ctx).edit().putStringSet("favs", favs.map { it.toString() }.toSet()).apply()
+        val app = ctx.applicationContext
+        io.launch {
+            val dao = SonoraDb.get(app).library()
+            if (add) dao.insert(Favorite(s.ref())) else {
+                dao.deleteFavorite(s.id, s.remoteId)
+                same.forEach { dao.deleteFavorite(it, s.remoteId) }
+            }
+        }
+        if (add && s.online && Config.downloadOnFavorite.value) Downloads.start(app, s, false)
     }
+
+    private val io by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 }

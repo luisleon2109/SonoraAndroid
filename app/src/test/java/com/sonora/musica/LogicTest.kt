@@ -94,6 +94,9 @@ class LogicTest {
 
     /** La base de la versión instalada (solo descargas) debe abrirse sin perder nada. */
     @Test fun migraLaBaseDeLaVersionAnterior() = runBlocking {
+        // otra prueba pudo dejar la base abierta
+        SonoraDb::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        ctx.deleteDatabase("sonora.db")
         ctx.getDatabasePath("sonora.db").parentFile!!.mkdirs()
         android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(ctx.getDatabasePath("sonora.db"), null).use { db ->
             db.execSQL("CREATE TABLE IF NOT EXISTS `downloads` (`rowId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `videoId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `path` TEXT NOT NULL, `thumb` TEXT, `video` INTEGER NOT NULL, `added` INTEGER NOT NULL)")

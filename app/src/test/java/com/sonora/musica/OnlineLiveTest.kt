@@ -17,8 +17,10 @@ class OnlineLiveTest {
 
         val t = page.tracks.first()
         val s = YouTube.streams(t.videoId)
-        println("audio=${s.audio != null} video=${s.video != null} muxed=${s.muxed != null}")
-        for ((name, m) in listOf("audio" to s.audio, "video" to s.video, "muxed" to s.muxed)) {
+        val audio = s.audio(128, "", m4aOnly = true)
+        val video = s.video(720)
+        println("audios=${s.audios.map { "${it.kbps}${if (it.m4a) "m4a" else "opus"}" }} videos=${s.videos.map { it.height }} subs=${s.subtitles.size}")
+        for ((name, m) in listOf("audio" to audio, "video" to video, "muxed" to s.muxed)) {
             if (m == null) continue
             println("$name client=${Regex("[?&]c=([^&]+)").find(m.url)?.groupValues?.get(1)}")
             // así pide ExoPlayer: rango abierto
@@ -34,7 +36,7 @@ class OnlineLiveTest {
         }
         val f = File.createTempFile("sonora", ".m4a")
         val t0 = System.currentTimeMillis()
-        YouTube.fetch(s.audio!!, f, { _, _ -> })
+        YouTube.fetch(audio!!, f, { _, _ -> })
         println("descarga audio: ${f.length()} bytes en ${System.currentTimeMillis() - t0} ms")
         assertTrue(f.length() > 100_000)
         f.delete()

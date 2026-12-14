@@ -72,5 +72,11 @@ class ScreensTest {
     @Test fun cola() { prepare(); shot("cola") { QueueSheet() } }
     @Test fun playlist() { prepare(); shot("playlist") { PlaylistScreen(1, nav) } }
     @Test fun coche() { prepare(); shot("coche") { CarMode {} } }
+    @Test fun inicio() { prepare(); shot("inicio") { HomeScreen(nav) } }
+    @Test fun listas() { prepare(); shot("listas") { PlaylistsScreen(nav) } }
+    @Test fun buscar() { prepare(); shot("buscar") { OnlineSearch.online = true; SearchScreen(nav) } }
+    @Test fun importar() { prepare(); shot("importar") { ImportScreen(nav) } }
+    @Test fun ajustes() { prepare(); shot("ajustes") { SettingsScreen(nav) } }
+    @Test fun perfil() { prepare(); shot("perfil") { ProfileSheet {} } }
     @Test fun principal() { prepare(); shot("principal") { MainScaffold() } }
 }

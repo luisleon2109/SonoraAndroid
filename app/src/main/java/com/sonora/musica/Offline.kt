@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.media.MediaCodec
 import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -47,7 +48,7 @@ import java.util.concurrent.TimeUnit
 /* Descargas en segundo plano y biblioteca sin conexión. */
 
 /** Una descarga en curso o fallida. */
-data class Job(val id: UUID, val videoId: String, val video: Boolean, val title: String, val percent: Int, val error: String?)
+data class Job(val id: UUID, val videoId: String, val video: Boolean, val title: String, val percent: Int, val error: String?, val batch: Boolean)
 
 object Downloads {
     private const val TAG = "descarga"
@@ -188,33 +189,86 @@ object Downloads {
         true
     }
 
-    fun start(ctx: Context, s: Song, video: Boolean) {
+    /** lane >= 0: parte de una descarga en lote; las de un mismo carril van una tras otra. */
+    fun start(ctx: Context, s: Song, video: Boolean, lane: Int = -1) {
         val videoId = s.remoteId ?: return
+        val batch = lane >= 0
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf("videoId" to videoId, "title" to s.title, "artist" to s.artist,
-                "duration" to s.duration, "thumb" to s.artUrl, "video" to video))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                "duration" to s.duration, "thumb" to s.artUrl, "video" to video, "batch" to batch))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (Config.wifiOnly.value) NetworkType.UNMETERED else NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS)
             .addTag(TAG)
             .addTag("id:$videoId")
             .addTag(if (video) "video" else "audio")
             .addTag("title:${s.title}")
+            .apply { if (batch) addTag("lote") }
             .build()
-        WorkManager.getInstance(ctx).enqueueUniqueWork("$videoId-$video", ExistingWorkPolicy.KEEP, request)
+        val manager = WorkManager.getInstance(ctx)
+        if (batch) manager.enqueueUniqueWork("lote-$lane", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        else manager.enqueueUniqueWork("$videoId-$video", ExistingWorkPolicy.KEEP, request)
+    }
+
+    /** "Descargar todo": audio de todas las que aún no estén ni descargadas ni en cola. */
+    fun startAll(ctx: Context, songs: List<Song>): Int {
+        val pending = songs.filter { s ->
+            s.remoteId != null && Ui.downloads.none { it.remoteId == s.remoteId } && Ui.jobs.none { it.videoId == s.remoteId && it.error == null }
+        }.distinctBy { it.remoteId }
+        pending.forEachIndexed { i, s -> start(ctx, s, false, i % 2) }
+        return pending.size
     }
 
     fun jobs(ctx: Context): Flow<List<Job>> = WorkManager.getInstance(ctx).getWorkInfosByTagFlow(TAG).map { infos ->
-        infos.filter { it.state != WorkInfo.State.SUCCEEDED && it.state != WorkInfo.State.CANCELLED }.map { w ->
+        infos.filter {
+            it.state != WorkInfo.State.CANCELLED && (it.state != WorkInfo.State.SUCCEEDED || it.outputData.getString("error") != null)
+        }.map { w ->
             fun tag(prefix: String) = w.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
             Job(
                 w.id, tag("id:"), "video" in w.tags, tag("title:"), w.progress.getInt("percent", 0),
-                if (w.state == WorkInfo.State.FAILED) w.outputData.getString("error") ?: "No se pudo descargar" else null
+                w.outputData.getString("error") ?: if (w.state == WorkInfo.State.FAILED) "No se pudo descargar" else null, "lote" in w.tags
             )
         }
     }
 
+    /** Cancelar una del lote detiene el lote entero. */
     fun cancel(ctx: Context, job: Job) {
-        WorkManager.getInstance(ctx).cancelWorkById(job.id)
+        val manager = WorkManager.getInstance(ctx)
+        if (job.batch) manager.cancelAllWorkByTag("lote") else manager.cancelWorkById(job.id)
+    }
+
+    /** Descargas cortadas o que ya no se pueden leer: se borran y se bajan otra vez. Devuelve cuántas. */
+    suspend fun repair(ctx: Context): Int = withContext(Dispatchers.IO) {
+        var repaired = 0
+        for (d in dao(ctx).list()) {
+            val length = try {
+                val r = MediaMetadataRetriever()
+                try {
+                    if (d.path.startsWith("content:")) r.setDataSource(ctx, Uri.parse(d.path)) else r.setDataSource(d.path)
+                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                } finally { r.release() }
+            } catch (_: Exception) { 0L }
+            if (length > 0 && (d.durationMs <= 0 || length >= d.durationMs * 9 / 10 - 2000)) continue
+            val song = Song(-d.rowId, d.title, d.artist, "", -d.rowId, d.durationMs, d.added, 0, 0, Uri.EMPTY, d.videoId, d.thumb)
+            try { if (d.path.startsWith("content:")) ctx.contentResolver.delete(Uri.parse(d.path), null, null) else File(d.path).delete() } catch (_: Exception) {}
+            dao(ctx).delete(d.rowId)
+            start(ctx, song, d.video)
+            repaired++
+        }
+        repaired
+    }
+
+    /** Cambia título y artista, y el nombre del archivo. */
+    suspend fun rename(ctx: Context, song: Song, title: String, artist: String): Boolean = withContext(Dispatchers.IO) {
+        val d = dao(ctx).byId(-song.id) ?: return@withContext false
+        if (d.path.startsWith("content:")) try {
+            val name = fileBase(artist, title) + if (d.video) ".mp4" else ".m4a"
+            ctx.contentResolver.update(Uri.parse(d.path), ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null)
+        } catch (_: Exception) {
+            return@withContext false
+        }
+        dao(ctx).rename(d.rowId, title, artist)
+        Library.changed()
+        true
     }
 
     /** Quita de la lista las descargas terminadas o fallidas. */
@@ -232,30 +286,37 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         val title = inputData.getString("title").orEmpty()
         val video = inputData.getBoolean("video", false)
         val ctx = applicationContext
+        Core.context = ctx
+        Config.load(ctx) // puede ejecutarse sin que la app esté abierta
         val dir = Downloads.dir(ctx)
         val ext = if (video) "mp4" else "m4a"
         val artist = inputData.getString("artist").orEmpty()
-        val part = File(dir, "$videoId-$ext.part")
-        val partVideo = File(dir, "$videoId-$ext.v.part")
-        val partAudio = File(dir, "$videoId-$ext.a.part")
+        // las canciones importadas aún sin video usan la búsqueda como id: no sirve de nombre de archivo
+        val key = if (videoId.startsWith("q:")) "q" + videoId.hashCode() else videoId
+        val part = File(dir, "$key-$ext.part")
+        val partVideo = File(dir, "$key-$ext.v.part")
+        val partAudio = File(dir, "$key-$ext.a.part")
 
         // Si Android no permite pasar a primer plano en este momento, se descarga igual.
         try { setForeground(foreground(title, 0)) } catch (_: Exception) {}
         try {
             val s = YouTube.streams(videoId, fresh = true)
-            if (video && s.video != null && s.audio != null) {
+            val quality = if (video) AudioQuality.NORMAL else Config.audioQuality
+            val audio = s.audio(kbpsFor(quality), Config.language(), m4aOnly = true)
+            val picture = if (video) s.video(Config.maxVideoHeight(ctx)) else null
+            if (picture != null && audio != null) {
                 // 720p: YouTube entrega imagen y sonido por separado y aquí se unen en un .mp4
-                YouTube.fetch(s.video, partVideo, { d, t -> progress(title, d, t, 0, 80) }, { isStopped })
-                YouTube.fetch(s.audio, partAudio, { d, t -> progress(title, d, t, 80, 15) }, { isStopped })
+                YouTube.fetch(picture, partVideo, { d, t -> progress(title, d, t, 0, 80) }, { isStopped })
+                YouTube.fetch(audio, partAudio, { d, t -> progress(title, d, t, 80, 15) }, { isStopped })
                 mux(partVideo, partAudio, part)
             } else {
-                val media = (if (video) s.muxed else s.audio ?: s.muxed)
+                val media = (if (video) s.muxed else audio ?: s.muxed)
                     ?: return@withContext fail("Este video no tiene un formato descargable")
                 YouTube.fetch(media, part, { d, t -> progress(title, d, t, 0, 95) }, { isStopped })
             }
             val saved = Downloads.publish(ctx, part, Downloads.fileBase(artist, title), video)
 
-            val thumb = File(dir, "$videoId-$ext.jpg")
+            val thumb = File(dir, "$key-$ext.jpg")
             inputData.getString("thumb")?.let { url ->
                 try {
                     Http.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
@@ -281,7 +342,11 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 
-    private fun fail(message: String?) = Result.failure(workDataOf("error" to (message ?: "No se pudo descargar")))
+    // en un lote, un fallo no debe cancelar las siguientes
+    private fun fail(message: String?): Result {
+        val data = workDataOf("error" to (message ?: "No se pudo descargar"))
+        return if (inputData.getBoolean("batch", false)) Result.success(data) else Result.failure(data)
+    }
 
     private fun progress(title: String, done: Long, total: Long, from: Int, span: Int) {
         if (total <= 0) return

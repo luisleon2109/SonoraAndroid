@@ -113,8 +113,8 @@ fun ToolsSheet(nav: Nav, open: (String) -> Unit, overlay: (String) -> Unit, clos
             ToolRow(Icons.Rounded.Mic, "Karaoke y letra") { close(); overlay("karaoke") }
             ToolRow(Icons.AutoMirrored.Rounded.QueueMusic, "Cola de reproducción") { open("queue") }
             ToolRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Agregar a playlist") { close(); Ui.askPlaylist = s }
-            if (!s.online) ToolRow(if (s.id in Ui.favs) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                if (s.id in Ui.favs) "Quitar de Favoritas" else "Añadir a Favoritas") { Ui.toggleFav(ctx, s.id) }
+            ToolRow(if (Ui.isFav(s)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                if (Ui.isFav(s)) "Quitar de Favoritas" else "Añadir a Favoritas") { Ui.toggleFav(ctx, s) }
             if (s.online) ToolRow(Icons.Rounded.Download, "Descargar") { close(); Ui.askDownload = s }
         }
         Group {
@@ -200,7 +200,15 @@ fun QueueSheet() {
                 Ui.repeat != Player.REPEAT_MODE_OFF, Modifier.weight(1f)) { Ui.cycleRepeat() }
         }
         if (up.isEmpty()) Text("La cola está vacía.", color = mu())
-        LazyColumn(Modifier.heightIn(max = 520.dp)) {
+        val past = if (Config.queueHistory.value) Ui.history else emptyList()
+        LazyColumn(Modifier.heightIn(max = 520.dp), state = rememberLazyListState(initialFirstVisibleItemIndex = past.size)) {
+            itemsIndexed(past, key = { _, e -> e.key }) { _, e ->
+                val s = Ui.song(e.id) ?: return@itemsIndexed
+                Column(Modifier.fillMaxWidth().clickable { Ui.controller?.seekToDefaultPosition(e.index); Ui.recover(); Ui.controller?.play() }.padding(vertical = 8.dp)) {
+                    Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = mu())
+                    Text("Ya sonó · " + s.artist.ifBlank { "Sin artista" }, fontSize = 13.sp, color = mu(), maxLines = 1)
+                }
+            }
             itemsIndexed(up, key = { _, e -> e.key }) { k, e ->
                 val s = Ui.song(e.id) ?: return@itemsIndexed
                 val entry by rememberUpdatedState(e)
@@ -248,6 +256,46 @@ fun QueueSheet() {
 private fun lyricsFile(dir: File, s: Song) =
     File(dir, "letras").apply { mkdirs() }.resolve("${(s.remoteId ?: "${s.title}|${s.artist}").hashCode()}.lrc")
 
+class LyricsState(val text: MutableState<String?>, val status: MutableState<String>, val attempt: MutableIntState)
+
+/** La letra de la canción: primero la guardada y, si no, se busca en línea. */
+@Composable
+fun rememberLyrics(s: Song): LyricsState {
+    val ctx = LocalContext.current
+    val state = remember(s.id) { LyricsState(mutableStateOf(null), mutableStateOf("Buscando la letra…"), mutableIntStateOf(0)) }
+    LaunchedEffect(s.id, state.attempt.intValue) {
+        state.status.value = "Buscando la letra…"
+        try {
+            state.text.value = withContext(Dispatchers.IO) {
+                val file = lyricsFile(ctx.filesDir, s)
+                if (file.exists()) file.readText()
+                else Lyrics.search(s.title, s.artist, s.duration)?.also { file.writeText(it) }
+            }
+            if (state.text.value == null) state.status.value = "No encontré la letra de esta canción."
+        } catch (e: IOException) {
+            state.status.value = "Sin conexión. Puedes cargar un archivo .lrc."
+        } catch (e: org.json.JSONException) {
+            state.status.value = "El servicio de letras respondió algo inesperado."
+        }
+    }
+    return state
+}
+
+/** Las dos líneas que suenan, debajo de la carátula. */
+@Composable
+fun LyricLine(s: Song) {
+    val text = rememberLyrics(s).text.value
+    val lines = remember(text) { text?.let { Lyrics.parse(it) }.orEmpty() }
+    val pos by rememberPosition()
+    val now = Lyrics.indexAt(lines, pos + 250)
+    Column(Modifier.fillMaxWidth().height(56.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        if (lines.isNotEmpty()) {
+            Text(lines.getOrNull(now)?.text?.ifBlank { "♪" } ?: "♪", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(lines.getOrNull(now + 1)?.text.orEmpty(), color = Color.White.copy(alpha = .45f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable
 fun Karaoke(close: () -> Unit) {
     val ctx = LocalContext.current
@@ -257,24 +305,10 @@ fun Karaoke(close: () -> Unit) {
     DisposableEffect(Unit) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     if (s == null) { LaunchedEffect(Unit) { close() }; return }
 
-    var text by remember(s.id) { mutableStateOf<String?>(null) }
-    var status by remember(s.id) { mutableStateOf("Buscando la letra…") }
-    var attempt by remember(s.id) { mutableIntStateOf(0) }
-    LaunchedEffect(s.id, attempt) {
-        status = "Buscando la letra…"
-        try {
-            text = withContext(Dispatchers.IO) {
-                val file = lyricsFile(ctx.filesDir, s)
-                if (file.exists()) file.readText()
-                else Lyrics.search(s.title, s.artist, s.duration)?.also { file.writeText(it) }
-            }
-            if (text == null) status = "No encontré la letra de esta canción."
-        } catch (e: IOException) {
-            status = "Sin conexión. Puedes cargar un archivo .lrc."
-        } catch (e: org.json.JSONException) {
-            status = "El servicio de letras respondió algo inesperado."
-        }
-    }
+    val lyrics = rememberLyrics(s)
+    var text by lyrics.text
+    val status by lyrics.status
+    var attempt by lyrics.attempt
     val scope = rememberCoroutineScope()
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {

@@ -72,7 +72,7 @@ data class Song(
 /** Un resultado de YouTube como canción reproducible. El id es negativo y estable. */
 fun OnlineTrack.song(): Song {
     val id = -((1L shl 62) + (videoId.fold(1125899906842597L) { h, c -> 31 * h + c.code } and ((1L shl 61) - 1)))
-    return Song(id, title, uploader, "", id, durationMs, 0, 0, 0, Uri.parse("sonora://yt/$videoId"), videoId, thumbnail)
+    return Song(id, title, uploader, "", id, durationMs, 0, 0, 0, Uri.parse("sonora://yt/" + Uri.encode(videoId)), videoId, thumbnail)
 }
 
 data class Album(val id: Long, val name: String, val artist: String, val year: Int, val songs: List<Song>) {

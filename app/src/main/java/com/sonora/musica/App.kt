@@ -90,29 +90,35 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-val Accent = Color(0xFFFF2D55)
+val Accent: Color get() = AccentColors.getOrElse(Config.accent.value) { AccentColors[0] }.second
+
+/** Alto de la barra inferior y el minirreproductor, que flotan sobre las listas. */
+val LocalBottomInset = compositionLocalOf { 0.dp }
+
+@Composable fun listPadding() = PaddingValues(bottom = 16.dp + LocalBottomInset.current)
 
 sealed class Scr {
     object Home : Scr()
     object Library : Scr()
+    object Playlists : Scr()
     object Search : Scr()
-    object Songs : Scr()
     object Albums : Scr()
     object Artists : Scr()
-    object Favs : Scr()
     object Downloaded : Scr()
-    object Playlists : Scr()
     object Folders : Scr()
+    object Settings : Scr()
+    object Rename : Scr()
+    object Import : Scr()
+    object Login : Scr()
+    data class SmartD(val smart: Smart) : Scr()
     data class PlaylistD(val id: Long) : Scr()
     data class FolderD(val path: String) : Scr()
     data class AlbumD(val id: Long) : Scr()
     data class ArtistD(val name: String) : Scr()
 }
 
-class Nav(val open: (Scr) -> Unit, val back: () -> Unit, val sheet: (String) -> Unit, val label: String)
+class Nav(val open: (Scr) -> Unit, val back: () -> Unit, val sheet: (String) -> Unit, val label: String, val tab: (Int) -> Unit = {})
 
-private var searchQuery by mutableStateOf("")
-private var libraryQuery by mutableStateOf("")
 /** Borrados que deben terminar aunque el menú desaparezca. */
 private val io = MainScope()
 
@@ -140,12 +146,19 @@ fun rememberPosition(): State<Long> = produceState(0L, Ui.controller, Ui.isPlayi
 
 @Composable
 fun SonoraApp() {
-    val dark = when (Ui.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
-    val scheme = if (dark) darkColorScheme(
-        primary = Accent, background = Color.Black, surface = Color.Black, surfaceVariant = Color(0xFF1C1C1E),
-        onBackground = Color.White, onSurface = Color.White, onSurfaceVariant = Color(0xFF98989F),
-        outlineVariant = Color(0xFF2C2C2E), surfaceContainerLow = Color(0xFF1C1C1E)
-    ) else lightColorScheme(
+    val dark = when (Ui.theme) { "light" -> false; "dark", "amoled" -> true; else -> isSystemInDarkTheme() }
+    val scheme = if (dark) {
+        val (back, card) = when (Ui.theme) {
+            "dark" -> Color(0xFF121214) to Color(0xFF232326)
+            "amoled" -> Color.Black to Color(0xFF121214)
+            else -> Color.Black to Color(0xFF1C1C1E)
+        }
+        darkColorScheme(
+            primary = Accent, background = back, surface = back, surfaceVariant = card,
+            onBackground = Color.White, onSurface = Color.White, onSurfaceVariant = Color(0xFF98989F),
+            outlineVariant = Color(0xFF2C2C2E), surfaceContainerLow = card
+        )
+    } else lightColorScheme(
         primary = Accent, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF2F2F7),
         onSurfaceVariant = Color(0xFF8A8A8E), outlineVariant = Color(0xFFD8D8DC), surfaceContainerLow = Color(0xFFF2F2F7)
     )
@@ -179,6 +192,8 @@ private fun LibraryData() {
     LaunchedEffect(Unit) { SonoraDb.get(ctx).library().playlists().collect { Ui.playlists = it } }
     LaunchedEffect(Unit) { SonoraDb.get(ctx).library().items().collect { Ui.playlistItems = it } }
     LaunchedEffect(Unit) { SonoraDb.get(ctx).library().bookmarks().collect { Ui.bookmarks = it } }
+    LaunchedEffect(Unit) { SonoraDb.get(ctx).library().favorites().collect { Ui.favorites = it } }
+    LaunchedEffect(Unit) { SonoraDb.get(ctx).library().plays().collect { Ui.plays = it } }
     // cualquier cambio en la música del teléfono actualiza la lista al momento
     DisposableEffect(Unit) {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -249,7 +264,7 @@ fun Gate() {
 
 @Composable
 fun MainScaffold() {
-    val labels = listOf("Inicio", "Biblioteca", "Playlists", "Buscar")
+    val labels = listOf("Inicio", "Biblioteca", "Mis Listas", "Buscar")
     var tab by remember { mutableIntStateOf(0) }
     val stacks = remember { listOf(Scr.Home, Scr.Library, Scr.Playlists, Scr.Search).map { mutableStateListOf<Scr>(it) } }
     var npOpen by remember { mutableStateOf(false) }
@@ -260,7 +275,8 @@ fun MainScaffold() {
         open = { npOpen = false; sheet = null; stack.add(it) },
         back = { if (stack.size > 1) stack.removeAt(stack.lastIndex) },
         sheet = { sheet = it },
-        label = labels[tab]
+        label = if (stack.size > 2) "Atrás" else labels[tab],
+        tab = { npOpen = false; sheet = null; tab = it }
     )
 
     BackHandler(enabled = sheet != null || npOpen || stack.size > 1) {
@@ -278,12 +294,17 @@ fun MainScaffold() {
         delay(1500) // el servicio reintenta solo; solo avisa si no se recuperó
         if (Ui.controller?.playerError != null) toast(ctx, "No se pudo reproducir. Revisa tu conexión.")
     }
+    LaunchedEffect(Ui.carRequested) {
+        if (Ui.carRequested) { overlay = "car"; Ui.carRequested = false }
+    }
     DownloadDialog()
     AddToPlaylistDialog()
 
+    var bottom by remember { mutableIntStateOf(0) }
+    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { bottom.toDp() }
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(stack.last(), nav) }
+        CompositionLocalProvider(LocalBottomInset provides inset) { ScreenHost(stack.last(), nav) }
+        Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottom = it.height }) {
             MiniPlayer { npOpen = true }
             BottomBar(tab, labels) { i -> if (i == tab) { while (stack.size > 1) stack.removeAt(stack.lastIndex) } else tab = i }
         }
@@ -305,7 +326,7 @@ fun MainScaffold() {
                 "speed" -> SpeedSheet()
                 "bookmarks" -> BookmarksSheet()
                 "tools" -> ToolsSheet(nav, { sheet = it }, { overlay = it }) { sheet = null }
-                "settings" -> SettingsSheet { sheet = it }
+                "profile" -> ProfileSheet { sheet = null; stacks[tab].add(Scr.Login) }
             }
         }
     }
@@ -318,15 +339,18 @@ fun ScreenHost(scr: Scr, nav: Nav) {
         Scr.Home -> HomeScreen(nav)
         Scr.Library -> LibraryScreen(nav)
         Scr.Search -> SearchScreen(nav)
-        Scr.Songs -> SongListScreen("Canciones", Ui.sorted(songs), nav)
-        Scr.Favs -> SongListScreen("Favoritas", Ui.sorted(songs.filter { it.id in Ui.favs }), nav)
         Scr.Playlists -> PlaylistsScreen(nav)
+        is Scr.SmartD -> SmartScreen(scr.smart, nav)
         is Scr.PlaylistD -> PlaylistScreen(scr.id, nav)
         Scr.Folders -> FoldersScreen(nav)
         is Scr.FolderD -> SongListScreen(Folder(scr.path, emptyList()).name, Ui.sorted(songs.filter { it.folder == scr.path }), nav)
         Scr.Albums -> AlbumsScreen(nav)
         Scr.Artists -> ArtistsScreen(nav)
         Scr.Downloaded -> DownloadsScreen(nav)
+        Scr.Settings -> SettingsScreen(nav)
+        Scr.Rename -> RenameScreen(nav)
+        Scr.Import -> ImportScreen(nav)
+        Scr.Login -> LoginScreen(nav)
         is Scr.AlbumD -> AlbumScreen(scr.id, nav)
         is Scr.ArtistD -> ArtistScreen(scr.name, nav)
     }
@@ -391,7 +415,7 @@ fun Pill(t: String, ic: ImageVector, modifier: Modifier, onClick: () -> Unit) {
 }
 
 @Composable
-fun SongRow(s: Song, number: Int?, nav: Nav, onClick: () -> Unit) {
+fun SongRow(s: Song, number: Int?, nav: Nav, quick: Boolean = false, onClick: () -> Unit) {
     val on = Ui.currentId == s.id
     Column {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 20.dp, end = 4.dp).height(62.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -402,13 +426,23 @@ fun SongRow(s: Song, number: Int?, nav: Nav, onClick: () -> Unit) {
                 Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, color = if (on) Accent else MaterialTheme.colorScheme.onBackground)
                 Text(if (number != null) s.artist.ifBlank { "Sin artista" } else sub(s), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, color = mu())
             }
-            if (s.id in Ui.favs) Icon(Icons.Rounded.Star, null, tint = Accent, modifier = Modifier.size(14.dp))
+            if (quick) {
+                    SmallButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Agregar a playlist", mu()) { Ui.askPlaylist = s }
+                    FavoriteButton(s)
+                } else if (Ui.isFav(s)) Icon(Icons.Rounded.Favorite, "Favorita", tint = Accent, modifier = Modifier.size(14.dp))
             if (s.video) Icon(Icons.Rounded.Videocam, "Video", tint = mu(), modifier = Modifier.padding(start = 6.dp).size(16.dp))
             if (number != null) Text(fmt(s.duration), color = mu(), fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
             SongMenu(s, nav, MaterialTheme.colorScheme.onBackground)
         }
         HorizontalDivider(Modifier.padding(start = if (number != null) 58.dp else 80.dp), thickness = 0.5.dp, color = line())
     }
+}
+
+@Composable
+fun FavoriteButton(s: Song) {
+    val ctx = LocalContext.current
+    val on = Ui.isFav(s)
+    SmallButton(if (on) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (on) "Quitar de favoritas" else "Favorita", if (on) Accent else mu()) { Ui.toggleFav(ctx, s) }
 }
 
 @Composable
@@ -424,9 +458,9 @@ fun SongMenu(s: Song, nav: Nav, tint: Color) {
                 onClick = { Ui.enqueue(s); open = false; toast(ctx, "Añadida a la cola") })
             DropdownMenuItem(text = { Text("Agregar a playlist") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
                 onClick = { open = false; Ui.askPlaylist = s })
-            val fav = s.id in Ui.favs
-            if (!s.online) DropdownMenuItem(text = { Text(if (fav) "Quitar de Favoritas" else "Añadir a Favoritas") }, leadingIcon = { Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, null) },
-                onClick = { Ui.toggleFav(ctx, s.id); open = false })
+            val fav = Ui.isFav(s)
+            DropdownMenuItem(text = { Text(if (fav) "Quitar de Favoritas" else "Añadir a Favoritas") }, leadingIcon = { Icon(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null) },
+                onClick = { Ui.toggleFav(ctx, s); open = false })
             if (s.artist.isNotBlank() && !s.online) DropdownMenuItem(text = { Text("Ir al artista") }, leadingIcon = { Icon(Icons.Rounded.Person, null) },
                 onClick = { open = false; nav.open(Scr.ArtistD(s.artist)) })
             if (s.online) DropdownMenuItem(text = { Text("Descargar") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
@@ -465,112 +499,6 @@ fun EmptyBox(title: String, text: String) {
 }
 
 /* ---------------- pantallas ---------------- */
-
-@Composable
-fun HomeScreen(nav: Nav) {
-    val songs = Ui.songs
-    val recent = remember(songs) { songs.sortedByDescending { it.added }.take(15) }
-    val artists = remember(songs) { Library.artists(songs).take(15) }
-    val albums = remember(songs) { Library.albums(songs).shuffled().take(15) }
-    val pick = remember(songs) { songs.randomOrNull() }
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
-            LargeTitle("Inicio") {
-                IconButton(onClick = { nav.sheet("settings") }) { Icon(Icons.Rounded.Settings, "Ajustes", tint = Accent) }
-            }
-        }
-        if (!Ui.loaded) item { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) } }
-        else if (songs.isEmpty()) item { EmptyBox("No encontré canciones", "Guarda archivos MP3, M4A o FLAC en tu teléfono, por ejemplo en la carpeta Música o Descargas, y luego toca Ajustes › Volver a buscar canciones.") }
-        else {
-            if (pick != null) item {
-                Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).clickable { Ui.playShuffled(songs) }) {
-                    Cover(pick, Modifier.fillMaxSize(), 0.dp)
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f)), startY = 200f)))
-                    Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
-                        Text("MEZCLA PARA TI", color = Color.White.copy(alpha = .85f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("Tu mezcla aleatoria", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("${songs.size} canciones de tu teléfono · toca para escuchar", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
-                    }
-                }
-            }
-            item { SectionTitle("Añadido recientemente") }
-            item {
-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(recent) { i, s -> CardItem(s, s.title, s.artist, 150.dp) { Ui.play(recent, i) } }
-                }
-            }
-            val favs = songs.filter { it.id in Ui.favs }
-            if (favs.isNotEmpty()) {
-                item { SectionTitle("Favoritas") { nav.open(Scr.Favs) } }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        itemsIndexed(favs.take(15)) { i, s -> CardItem(s, s.title, s.artist, 150.dp) { Ui.play(favs, i) } }
-                    }
-                }
-            }
-            if (artists.isNotEmpty()) {
-                item { SectionTitle("Artistas") { nav.open(Scr.Artists) } }
-                item {
-                    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(artists) { a -> CardItem(a.cover, a.name, "", 130.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
-                    }
-                }
-            }
-            item { SectionTitle("Álbumes") { nav.open(Scr.Albums) } }
-            item {
-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(albums) { a -> CardItem(a.cover, a.name, a.artist, 150.dp, label = a.name) { nav.open(Scr.AlbumD(a.id)) } }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun LibraryScreen(nav: Nav) {
-    val songs = Ui.songs
-    val nAlb = remember(songs) { Library.albums(songs).size }
-    val nArt = remember(songs) { Library.artists(songs).size }
-    val nFol = remember(songs) { Library.folders(songs).size }
-    val q = libraryQuery.trim()
-    val list = remember(songs, Ui.sortBy, Ui.ascending, q) { Ui.sorted(if (q.isEmpty()) songs else songs.filter { Library.matches(it, q) }) }
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item(key = "titulo") {
-            LargeTitle("Biblioteca") {
-                SortMenu()
-                IconButton(onClick = { scope.launch { rescan(ctx) } }) { Icon(Icons.Rounded.Refresh, "Volver a buscar canciones", tint = Accent) }
-            }
-        }
-        item(key = "buscar") { SearchField(libraryQuery, "Buscar en tu biblioteca", { libraryQuery = it }) }
-        item(key = "botones") { PlayShuffle(list) }
-        if (q.isEmpty()) {
-            val rows = listOf(
-                Triple(Icons.Rounded.Folder, "Carpetas", nFol) to Scr.Folders,
-                Triple(Icons.Rounded.Person, "Artistas", nArt) to Scr.Artists,
-                Triple(Icons.Rounded.Album, "Álbumes", nAlb) to Scr.Albums,
-                Triple(Icons.Rounded.MusicNote, "Canciones", songs.size) to Scr.Songs,
-                Triple(Icons.Rounded.Star, "Favoritas", songs.count { it.id in Ui.favs }) to Scr.Favs,
-                Triple(Icons.Rounded.Download, "Descargas", Ui.downloads.size) to Scr.Downloaded
-            )
-            items(rows, key = { it.first.second }) { (t, scr) ->
-                Column(Modifier.padding(horizontal = 20.dp)) {
-                    Row(Modifier.fillMaxWidth().height(50.dp).clickable { nav.open(scr) }, verticalAlignment = Alignment.CenterVertically) {
-                        Icon(t.first, null, tint = Accent, modifier = Modifier.size(26.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Text(t.second, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                        Text("${t.third}", color = mu(), fontSize = 15.sp)
-                        Icon(Icons.Rounded.ChevronRight, null, tint = mu())
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = line())
-                }
-            }
-            if (list.isNotEmpty()) item(key = "seccion") { SectionTitle(Ui.sortBy.label) }
-        } else if (list.isEmpty()) item(key = "vacio") { EmptyBox("Sin resultados", "Nada en tu biblioteca coincide con “$q”.") }
-        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> SongRow(s, null, nav) { Ui.play(list, i) } }
-    }
-}
 
 @Composable
 fun SortMenu() {
@@ -621,11 +549,11 @@ fun SearchField(value: String, hint: String, onChange: (String) -> Unit, onSearc
 
 @Composable
 fun SongListScreen(title: String, list: List<Song>, nav: Nav) {
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle(title) }
         item { PlayShuffle(list) }
-        if (list.isEmpty()) item { EmptyBox("Nada por aquí", if (title == "Favoritas") "Toca la estrella en el reproductor para guardar tus favoritas." else "No hay canciones.") }
+        if (list.isEmpty()) item { EmptyBox("Nada por aquí", "No hay canciones.") }
         itemsIndexed(list, key = { _, s -> s.id }) { i, s -> SongRow(s, null, nav) { Ui.play(list, i) } }
     }
 }
@@ -633,7 +561,7 @@ fun SongListScreen(title: String, list: List<Song>, nav: Nav) {
 @Composable
 fun AlbumsScreen(nav: Nav) {
     val albums = remember(Ui.songs) { Library.albums(Ui.songs) }
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle("Álbumes") }
         items(albums.chunked(2)) { pair ->
@@ -648,7 +576,7 @@ fun AlbumsScreen(nav: Nav) {
 @Composable
 fun ArtistsScreen(nav: Nav) {
     val artists = remember(Ui.songs) { Library.artists(Ui.songs) }
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle("Artistas") }
         items(artists) { a ->
@@ -670,7 +598,7 @@ fun AlbumScreen(id: Long, nav: Nav) {
     val a = remember(Ui.songs, id) { Library.albums(Ui.songs).firstOrNull { it.id == id } }
     if (a == null) { LaunchedEffect(Unit) { nav.back() }; return }
     val mins = (a.songs.sumOf { it.duration } / 60000).coerceAtLeast(1)
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -692,7 +620,7 @@ fun ArtistScreen(name: String, nav: Nav) {
     val songs = remember(Ui.songs, name) { Ui.songs.filter { it.artist == name } }
     val albums = remember(songs) { Library.albums(songs) }
     if (songs.isEmpty()) { LaunchedEffect(Unit) { nav.back() }; return }
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -713,50 +641,6 @@ fun ArtistScreen(name: String, nav: Nav) {
         }
         item { SectionTitle("Canciones") }
         itemsIndexed(songs, key = { _, s -> s.id }) { i, s -> SongRow(s, null, nav) { Ui.play(songs, i) } }
-    }
-}
-
-@Composable
-fun SearchScreen(nav: Nav) {
-    val q = searchQuery.trim().lowercase()
-    val songs = Ui.songs
-    val res = remember(q, songs) { if (q.isEmpty()) emptyList() else songs.filter { "${it.title} ${it.artist} ${it.album}".lowercase().contains(q) } }
-    val arts = remember(q, songs) { if (q.isEmpty()) emptyList() else Library.artists(songs).filter { it.name.lowercase().contains(q) } }
-    val online = OnlineSearch.active
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item { LargeTitle("Buscar") }
-        item {
-            Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Toggle("Mi música", Icons.Rounded.LibraryMusic, !online, Modifier.weight(1f)) { OnlineSearch.active = false }
-                Toggle("YouTube", Icons.Rounded.Public, online, Modifier.weight(1f)) { OnlineSearch.active = true }
-            }
-        }
-        item {
-            SearchField(searchQuery, if (online) "Buscar en YouTube" else "Canciones, artistas, álbumes",
-                { searchQuery = it; if (it.isEmpty()) OnlineSearch.clear() },
-                if (online) ({ OnlineSearch.search(searchQuery) }) else null)
-        }
-        if (online) onlineResults(nav)
-        else if (q.isEmpty()) {
-            item { SectionTitle("Explorar") }
-            val tiles = listOf("Canciones" to Scr.Songs, "Artistas" to Scr.Artists, "Álbumes" to Scr.Albums, "Favoritas" to Scr.Favs)
-            items(tiles.chunked(2)) { pair ->
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    pair.forEach { (n, scr) ->
-                        Box(Modifier.weight(1f).aspectRatio(16f / 10f).clip(RoundedCornerShape(10.dp)).background(gradFor(n)).clickable { nav.open(scr) }.padding(12.dp),
-                            contentAlignment = Alignment.BottomStart) { Text(n, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
-                    }
-                }
-            }
-        } else {
-            if (arts.isNotEmpty()) item {
-                LazyRow(contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(arts, key = { it.name }) { a -> CardItem(a.cover, a.name, "Artista", 110.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
-                }
-            }
-            if (res.isEmpty() && arts.isEmpty()) item { EmptyBox("Sin resultados", "No hay canciones en tu teléfono que coincidan con “$searchQuery”.") }
-            itemsIndexed(res, key = { _, s -> s.id }) { i, s -> SongRow(s, null, nav) { Ui.play(res, i) } }
-        }
     }
 }
 
@@ -788,7 +672,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
 @Composable
 fun BottomBar(tab: Int, labels: List<String>, onTab: (Int) -> Unit) {
     val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.AutoMirrored.Rounded.QueueMusic, Icons.Rounded.Search)
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background.copy(alpha = if (Config.glass.value) .94f else 1f))) {
         HorizontalDivider(thickness = 0.5.dp, color = line())
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(56.dp)) {
             labels.forEachIndexed { i, l ->
@@ -837,6 +721,13 @@ fun NowPlaying(onClose: () -> Unit, nav: Nav, overlay: (String) -> Unit) {
     val bg by animateColorAsState(darken(base, .62f), label = "fondo")
     var drag by remember { mutableFloatStateOf(0f) }
     val white = Color.White
+    val view = LocalView.current
+    val hideStatus = Config.hideStatusBar.value
+    DisposableEffect(hideStatus) {
+        val bars = (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
+        if (hideStatus) bars?.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        onDispose { if (hideStatus) bars?.show(androidx.core.view.WindowInsetsCompat.Type.statusBars()) }
+    }
 
     Box(Modifier.fillMaxSize().offset { IntOffset(0, drag.roundToInt()) }
         .background(Brush.verticalGradient(listOf(bg, darken(bg, .4f))))
@@ -854,10 +745,15 @@ fun NowPlaying(onClose: () -> Unit, nav: Nav, overlay: (String) -> Unit) {
                 if (s.hasVideo && Ui.videoMode) VideoSurface(Modifier.fillMaxSize())
                 else Cover(s, Modifier.size(side).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(24.dp, RoundedCornerShape(12.dp)), 12.dp)
             }
+            if (Config.lyricsUnderCover.value && !(s.hasVideo && Ui.videoMode)) LyricLine(s)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(s.title, color = white, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.artist.ifBlank { "Sin artista" }, color = white.copy(alpha = .62f), fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val fav = Ui.isFav(s)
+                Box(Modifier.padding(end = 8.dp).size(38.dp).clip(CircleShape).background(white.copy(alpha = .16f)).clickable { Ui.toggleFav(ctx, s) }, contentAlignment = Alignment.Center) {
+                    Icon(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorita", tint = white, modifier = Modifier.size(20.dp))
                 }
                 Box(Modifier.size(38.dp).clip(CircleShape).background(white.copy(alpha = .16f)).clickable { nav.sheet("tools") }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.MoreVert, "Más opciones", tint = white, modifier = Modifier.size(22.dp))
@@ -1025,34 +921,3 @@ fun Toggle(t: String, ic: ImageVector, on: Boolean, modifier: Modifier, onClick:
     }
 }
 
-@Composable
-fun SettingsSheet(open: (String) -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val p = Prefs.p(ctx)
-    var pause by remember { mutableStateOf(Prefs.pauseOnUnplug(ctx)) }
-    var resume by remember { mutableStateOf(Prefs.resumeOnConnect(ctx)) }
-    Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
-        SheetHeader("Ajustes")
-        Text("Apariencia", fontWeight = FontWeight.SemiBold, color = mu(), modifier = Modifier.padding(bottom = 6.dp))
-        Row(Modifier.padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Triple("system", "Sistema", Icons.Rounded.PhoneAndroid), Triple("light", "Claro", Icons.Rounded.LightMode), Triple("dark", "Noche", Icons.Rounded.DarkMode))
-                .forEach { (value, label, icon) -> Toggle(label, icon, Ui.theme == value, Modifier.weight(1f)) { Ui.setTheme(ctx, value) } }
-        }
-        Text("Audífonos", fontWeight = FontWeight.SemiBold, color = mu(), modifier = Modifier.padding(bottom = 6.dp))
-        Group {
-            SwitchRow("Pausar al quitar los audífonos", pause) { pause = it; p.edit().putBoolean("pause_unplug", it).apply(); Core.player?.setHandleAudioBecomingNoisy(it) }
-            HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = line())
-            SwitchRow("Seguir sonando al conectarlos", resume) { resume = it; p.edit().putBoolean("resume_connect", it).apply() }
-        }
-        Group {
-            GroupRow("Temporizador", trailing = if (Sleep.active) "Activo" else null) { open("timer") }
-            GroupRow("Ecualizador") { open("eq") }
-            GroupRow("Volver a buscar canciones", last = true) {
-                scope.launch { rescan(ctx) }
-            }
-        }
-        Text("${Ui.device.size} canciones en tu teléfono. La música sigue sonando con la pantalla bloqueada y los controles aparecen en la pantalla de bloqueo y en las notificaciones.",
-            color = mu(), fontSize = 13.sp)
-    }
-}

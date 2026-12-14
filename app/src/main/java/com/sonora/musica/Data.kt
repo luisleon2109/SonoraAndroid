@@ -56,14 +56,30 @@ data class Playlist(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val description: String,
-    val created: Long
+    val created: Long,
+    /** Portada elegida (archivo privado). */
+    val cover: String? = null
 )
 
 @Entity(tableName = "playlist_items", indices = [Index("playlistId")])
 data class PlaylistItem(
     @PrimaryKey(autoGenerate = true) @ColumnInfo(name = "itemId") val itemId: Long = 0,
     val playlistId: Long,
-    @Embedded val song: SongRef
+    @Embedded val song: SongRef,
+    @ColumnInfo(defaultValue = "0") val position: Int = 0
+)
+
+/** Favorita guardada con sus datos, para incluir también las de YouTube. */
+@Entity(tableName = "favorites", primaryKeys = ["songId"])
+data class Favorite(@Embedded val song: SongRef)
+
+/** Cuántas veces se escuchó cada canción. */
+@Entity(tableName = "plays")
+data class Play(
+    @PrimaryKey val key: String,
+    @Embedded val song: SongRef,
+    val count: Int,
+    val last: Long
 )
 
 @Entity(tableName = "bookmarks")
@@ -85,6 +101,9 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(d: Download)
 
+    @Query("UPDATE downloads SET title = :title, artist = :artist WHERE rowId = :rowId")
+    suspend fun rename(rowId: Long, title: String, artist: String)
+
     @Query("UPDATE downloads SET path = :path WHERE rowId = :rowId")
     suspend fun setPath(rowId: Long, path: String)
 
@@ -100,8 +119,49 @@ interface LibraryDao {
     @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
     fun playlists(): Flow<List<Playlist>>
 
-    @Query("SELECT * FROM playlist_items ORDER BY itemId")
+    @Query("SELECT * FROM playlist_items ORDER BY position, itemId")
     fun items(): Flow<List<PlaylistItem>>
+
+    @Query("SELECT * FROM playlists")
+    suspend fun playlistsNow(): List<Playlist>
+
+    @Query("SELECT * FROM playlist_items ORDER BY position, itemId")
+    suspend fun itemsNow(): List<PlaylistItem>
+
+    @Query("UPDATE playlists SET name = :name, description = :description, cover = :cover WHERE id = :id")
+    suspend fun updatePlaylist(id: Long, name: String, description: String, cover: String?)
+
+    @Query("UPDATE playlist_items SET position = :position WHERE itemId = :itemId")
+    suspend fun setPosition(itemId: Long, position: Int)
+
+    @Insert suspend fun insertAll(items: List<PlaylistItem>)
+
+    @Query("SELECT * FROM favorites")
+    fun favorites(): Flow<List<Favorite>>
+
+    @Query("SELECT * FROM favorites")
+    suspend fun favoritesNow(): List<Favorite>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(f: Favorite)
+
+    @Query("DELETE FROM favorites WHERE songId = :songId OR (remoteId IS NOT NULL AND remoteId = :remoteId)")
+    suspend fun deleteFavorite(songId: Long, remoteId: String?)
+
+    @Query("SELECT * FROM plays")
+    fun plays(): Flow<List<Play>>
+
+    @Query("SELECT * FROM plays")
+    suspend fun playsNow(): List<Play>
+
+    @Query("SELECT * FROM plays WHERE key = :key")
+    suspend fun play(key: String): Play?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(p: Play)
+
+    @Query("SELECT * FROM bookmarks")
+    suspend fun bookmarksNow(): List<Bookmark>
 
     @Insert suspend fun insert(p: Playlist): Long
     @Insert suspend fun insert(i: PlaylistItem)
@@ -124,7 +184,7 @@ interface LibraryDao {
     suspend fun deleteBookmark(markId: Long)
 }
 
-@Database(entities = [Download::class, Playlist::class, PlaylistItem::class, Bookmark::class], version = 2, exportSchema = false)
+@Database(entities = [Download::class, Playlist::class, PlaylistItem::class, Bookmark::class, Favorite::class, Play::class], version = 3, exportSchema = false)
 abstract class SonoraDb : RoomDatabase() {
     abstract fun downloads(): DownloadDao
     abstract fun library(): LibraryDao
@@ -142,10 +202,19 @@ abstract class SonoraDb : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `playlists` ADD COLUMN `cover` TEXT")
+                db.execSQL("ALTER TABLE `playlist_items` ADD COLUMN `position` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `favorites` ($SONG, PRIMARY KEY(`songId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `plays` (`key` TEXT NOT NULL, $SONG, `count` INTEGER NOT NULL, `last` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+            }
+        }
+
         @Volatile private var instance: SonoraDb? = null
         fun get(ctx: Context): SonoraDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(ctx.applicationContext, SonoraDb::class.java, "sonora.db")
-                .addMigrations(MIGRATION_1_2).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
         }
     }
 }

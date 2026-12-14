@@ -34,7 +34,10 @@ import java.io.IOException
 
 /** Estado de la búsqueda en YouTube. Vive fuera de la pantalla para no perderse al cambiar de pestaña. */
 object OnlineSearch {
-    var active by mutableStateOf(false)
+    var online by mutableStateOf(false)
+    var offline by mutableStateOf(true)
+    var videos by mutableStateOf(false)
+    private var music = true
     var results by mutableStateOf<List<Song>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -52,6 +55,7 @@ object OnlineSearch {
         val q = query.trim()
         if (q.isEmpty()) return
         searched = q
+        music = !videos
         results = emptyList()
         next = null
         load(q, null)
@@ -72,7 +76,7 @@ object OnlineSearch {
         error = null
         job = scope.launch {
             try {
-                val r = withContext(Dispatchers.IO) { YouTube.search(query, page) }
+                val r = withContext(Dispatchers.IO) { YouTube.search(query, page, music) }
                 results = (results + r.tracks.map { it.song() }).distinctBy { it.id }
                 next = r.next
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -89,10 +93,10 @@ object OnlineSearch {
 
 fun LazyListScope.onlineResults(nav: Nav) {
     val results = OnlineSearch.results
-    if (OnlineSearch.searched.isEmpty()) item {
-        EmptyBox("Busca en YouTube", "Escribe una canción o un artista y toca la lupa del teclado.")
+    // "online-" evita claves repetidas con los resultados del teléfono
+    itemsIndexed(results, key = { _, s -> "online-${s.id}" }) { i, s ->
+        OnlineRow(s, nav) { Ui.useVideo(OnlineSearch.videos); Ui.play(results, i) }
     }
-    itemsIndexed(results, key = { _, s -> s.id }) { i, s -> OnlineRow(s, nav) { Ui.play(results, i) } }
     if (OnlineSearch.loading) item {
         Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }
     }
@@ -120,6 +124,8 @@ private fun OnlineRow(s: Song, nav: Nav, onClick: () -> Unit) {
                 Text("${s.artist} · ${fmt(s.duration)}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, color = mu())
             }
             DownloadButton(s)
+            SmallButton(Icons.Rounded.Add, "Agregar a playlist", mu()) { Ui.askPlaylist = s }
+            FavoriteButton(s)
             SongMenu(s, nav, MaterialTheme.colorScheme.onBackground)
         }
         HorizontalDivider(Modifier.padding(start = 84.dp), thickness = 0.5.dp, color = line())
@@ -130,7 +136,7 @@ private fun OnlineRow(s: Song, nav: Nav, onClick: () -> Unit) {
 private fun DownloadButton(s: Song) {
     val job = Ui.jobs.firstOrNull { it.videoId == s.remoteId && it.error == null }
     val done = Ui.downloads.any { it.remoteId == s.remoteId }
-    IconButton(onClick = { Ui.askDownload = s }) {
+    IconButton(onClick = { Ui.askDownload = s }, modifier = Modifier.size(36.dp)) {
         if (job != null) CircularProgressIndicator(progress = { job.percent / 100f }, Modifier.size(22.dp), color = Accent, strokeWidth = 2.5.dp, trackColor = line())
         else Icon(if (done) Icons.Rounded.DownloadDone else Icons.Rounded.Download, "Descargar", tint = if (done) Accent else mu())
     }
@@ -144,7 +150,7 @@ fun DownloadDialog() {
         Ui.askDownload = null
         when {
             Ui.downloads.any { it.remoteId == s.remoteId && it.video == video } -> toast(ctx, "Ya está en tu Biblioteca")
-            else -> { Downloads.start(ctx, s, video); toast(ctx, "Descargando. La verás en Biblioteca › Descargas") }
+            else -> { Downloads.start(ctx, s, video); toast(ctx, "Descargando. La verás en tu Biblioteca") }
         }
     }
     AlertDialog(
@@ -165,7 +171,7 @@ fun DownloadDialog() {
     )
 }
 
-/** Biblioteca › Descargas: primero lo que se está bajando y luego lo guardado. */
+/** Descargas: primero lo que se está bajando y luego lo guardado. */
 @Composable
 fun DownloadsScreen(nav: Nav) {
     val ctx = LocalContext.current
@@ -176,7 +182,7 @@ fun DownloadsScreen(nav: Nav) {
         mutableStateOf(videoPermission == null || ctx.checkSelfPermission(videoPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { canSeeVideos = it; Library.changed() }
-    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle("Descargas") { SortMenu() } }
         itemsIndexed(jobs, key = { _, j -> j.id }) { _, j ->
@@ -217,6 +223,8 @@ fun VideoSurface(modifier: Modifier) {
             )
         }
         if (Ui.buffering) CircularProgressIndicator(color = Accent)
+        if (Ui.subtitle.isNotEmpty()) Text(Ui.subtitle, color = Color.White, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).background(Color.Black.copy(alpha = .6f)).padding(horizontal = 6.dp))
     }
 }
 

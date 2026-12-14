@@ -59,12 +59,36 @@ class SearchPage(val tracks: List<OnlineTrack>, val next: Page?)
 /** Un archivo de audio o video en los servidores de YouTube. */
 data class Media(val url: String, val userAgent: String)
 
+class AudioOption(val media: Media, val kbps: Int, val m4a: Boolean, val language: String?, val original: Boolean)
+class VideoOption(val media: Media, val height: Int)
+class SubtitleOption(val language: String, val url: String, val auto: Boolean)
+
 /**
- * audio: solo sonido (.m4a). video: solo imagen (.mp4 H.264, hasta 720p). muxed: .mp4 con ambos (baja calidad).
+ * audios: solo sonido. videos: solo imagen (.mp4 H.264). muxed: .mp4 con ambos (baja calidad).
  */
-class Streams(val audio: Media?, val video: Media?, val muxed: Media?) {
+class Streams(val audios: List<AudioOption>, val videos: List<VideoOption>, val muxed: Media?, val subtitles: List<SubtitleOption>) {
     val fetchedAt = System.currentTimeMillis()
+
+    /**
+     * La pista con la tasa más parecida a la pedida. m4aOnly para descargas (.m4a).
+     * Si hay doblajes se usa el idioma preferido y, si no existe, la pista original.
+     */
+    fun audio(kbps: Int, language: String, m4aOnly: Boolean): Media? {
+        val usable = audios.filter { !m4aOnly || it.m4a }
+        val inLanguage = usable.filter { it.language != null && it.language == language }
+        val pool = inLanguage.ifEmpty { usable.filter { it.original }.ifEmpty { usable } }
+        return pool.minByOrNull { kotlin.math.abs(it.kbps - kbps) * 10 + if (it.m4a) 0 else 1 }?.media
+    }
+
+    /** El mejor video que no pase del alto pedido (o el más pequeño que haya). */
+    fun video(maxHeight: Int): Media? =
+        (videos.filter { it.height <= maxHeight }.maxByOrNull { it.height } ?: videos.minByOrNull { it.height })?.media
+
+    fun subtitle(language: String): SubtitleOption? =
+        subtitles.filter { it.language.substringBefore('-') == language }.minByOrNull { if (it.auto) 1 else 0 }
 }
+
+fun kbpsFor(quality: AudioQuality) = when (quality) { AudioQuality.LOW -> 60; AudioQuality.NORMAL -> 128; AudioQuality.HIGH -> 320 }
 
 object YouTube {
     private val cache = ConcurrentHashMap<String, Streams>()
@@ -78,8 +102,29 @@ object YouTube {
 
     private fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
 
-    fun search(query: String, page: Page? = null): SearchPage {
-        val ex = ServiceList.YouTube.getSearchExtractor(query, listOf("videos"), "")
+    /**
+     * Id para una canción importada de la que solo se conoce el nombre:
+     * se busca en YouTube la primera vez que suena o se descarga.
+     */
+    fun lookupId(title: String, artist: String, durationMs: Long) = "q:$durationMs:${"$artist $title".trim()}"
+
+    private val found = ConcurrentHashMap<String, String>()
+
+    private fun videoIdFor(id: String): String {
+        if (!id.startsWith("q:")) return id
+        found[id]?.let { return it }
+        val (_, ms, query) = id.split(":", limit = 3)
+        val wanted = ms.toLong()
+        val results = search(query, music = true).tracks.ifEmpty { search(query).tracks }.take(6)
+        // la duración distingue la versión original de directos y remezclas
+        val best = results.firstOrNull { wanted <= 0 || kotlin.math.abs(it.durationMs - wanted) < 8000 }
+            ?: results.firstOrNull() ?: throw IOException("No encontré “$query” en YouTube")
+        return best.videoId.also { found[id] = it }
+    }
+
+    /** music = true busca solo canciones (catálogo de YouTube Music). */
+    fun search(query: String, page: Page? = null, music: Boolean = false): SearchPage {
+        val ex = ServiceList.YouTube.getSearchExtractor(query, listOf(if (music) "music_songs" else "videos"), "")
         val items = if (page == null) { ex.fetchPage(); ex.initialPage } else ex.getPage(page)
         val tracks = items.items.filterIsInstance<StreamInfoItem>()
             .filter { it.streamType == StreamType.VIDEO_STREAM && it.duration > 0 }
@@ -109,25 +154,28 @@ object YouTube {
     fun streams(videoId: String, fresh: Boolean = false): Streams {
         if (!fresh) cache[videoId]?.let { if (System.currentTimeMillis() - it.fetchedAt < TTL) return it }
         val info = try {
-            StreamInfo.getInfo(ServiceList.YouTube, watchUrl(videoId))
+            StreamInfo.getInfo(ServiceList.YouTube, watchUrl(videoIdFor(videoId)))
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
             throw IOException("No se pudo abrir el video: ${e.message}", e)
         }
-        val audio = info.audioStreams
-            .filter { usable(it) && it.format == MediaFormat.M4A }
-            // si hay doblajes, se prefiere la pista original
-            .sortedWith(compareBy({ it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }, { it.averageBitrate }))
-            .lastOrNull()
-        val video = info.videoOnlyStreams
-            .filter { usable(it) && it.format == MediaFormat.MPEG_4 && it.codec.orEmpty().startsWith("avc") && it.height <= 720 }
-            .maxByOrNull { it.height }
+        val audios = info.audioStreams
+            .filter { usable(it) && (it.format == MediaFormat.M4A || it.format == MediaFormat.WEBMA_OPUS) }
+            .map {
+                AudioOption(media(it.content), it.averageBitrate, it.format == MediaFormat.M4A, it.audioLocale?.language,
+                    it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL)
+            }
+        val videos = info.videoOnlyStreams
+            .filter { usable(it) && it.format == MediaFormat.MPEG_4 && it.codec.orEmpty().startsWith("avc") && it.height <= 1080 }
+            .map { VideoOption(media(it.content), it.height) }
         val muxed = info.videoStreams
             .filter { usable(it) && it.format == MediaFormat.MPEG_4 }
             .maxByOrNull { it.height }
-        val out = Streams(audio?.let { media(it.content) }, video?.let { media(it.content) }, muxed?.let { media(it.content) })
-        if (out.audio == null && out.muxed == null) throw IOException("YouTube no entregó ningún formato reproducible para este video")
+        val subtitles = info.subtitles.filter { it.isUrl && it.format == MediaFormat.TTML }
+            .map { SubtitleOption(it.languageTag, it.content, it.isAutoGenerated) }
+        val out = Streams(audios, videos, muxed?.let { media(it.content) }, subtitles)
+        if (audios.none { it.m4a } && out.muxed == null) throw IOException("YouTube no entregó ningún formato reproducible para este video")
         cache[videoId] = out
         return out
     }
