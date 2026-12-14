@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lo único que se puede compartir desde el almacenamiento propio: las descargas -->
+<paths>
+    <files-path name="musica" path="musica/" />
+    <!-- descargas de la primera versión -->
+    <external-files-path name="descargas" path="descargas/" />
+</paths>

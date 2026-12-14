@@ -469,6 +469,8 @@ fun SongMenu(s: Song, nav: Nav, tint: Color) {
             if (s.online) DropdownMenuItem(text = { Text("Descargar") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
                 onClick = { open = false; Ui.askDownload = s })
             DeviceItems(s) { open = false }
+            DropdownMenuItem(text = { Text("Compartir") }, leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                onClick = { open = false; share(ctx, s) })
             if (s.remoteId == null && !s.video) DropdownMenuItem(text = { Text("Ir al álbum") }, leadingIcon = { Icon(Icons.Rounded.Album, null) },
                 onClick = { open = false; nav.open(Scr.AlbumD(s.albumId)) })
         }

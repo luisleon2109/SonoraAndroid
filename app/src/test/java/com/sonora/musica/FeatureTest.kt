@@ -115,6 +115,20 @@ class FeatureTest {
         assertEquals(0, SonoraDb.get(ctx).downloads().list().size)
     }
 
+    @Test fun compartirArchivoPrivadoOEnlace() {
+        val online = OnlineTrack("abc", "Tema", "Banda", 1000, null).song()
+        Ui.downloads = emptyList()
+        assertEquals("Tema — Banda\nhttps://music.youtube.com/watch?v=abc", shareIntent(ctx, online).getStringExtra(android.content.Intent.EXTRA_TEXT))
+        // el archivo interno (FileProvider) no se puede probar en Windows: compara rutas con "/"
+        val public = android.net.Uri.parse("content://media/external/audio/media/9")
+        Ui.downloads = listOf(online.copy(id = -1, uri = public))
+        val send = shareIntent(ctx, online)
+        assertEquals("audio/*", send.type)
+        assertEquals(public, send.clipData!!.getItemAt(0).uri)
+        assert(send.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        Ui.downloads = emptyList()
+    }
+
     @Test fun respuestaDeCuentaIncompleta() {
         assertEquals("" to "", YouTubeMusic.parseAccount(org.json.JSONObject("{}")))
         assertEquals("" to "", YouTubeMusic.parseAccount(org.json.JSONObject("""{"a":{"activeAccountHeaderRenderer":{}}}""")))
