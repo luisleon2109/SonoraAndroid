@@ -3,6 +3,19 @@
 package com.sonora.musica
 
 import android.Manifest
+import android.app.Activity
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.collectLatest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,6 +49,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
@@ -83,6 +100,11 @@ sealed class Scr {
     object Albums : Scr()
     object Artists : Scr()
     object Favs : Scr()
+    object Downloaded : Scr()
+    object Playlists : Scr()
+    object Folders : Scr()
+    data class PlaylistD(val id: Long) : Scr()
+    data class FolderD(val path: String) : Scr()
     data class AlbumD(val id: Long) : Scr()
     data class ArtistD(val name: String) : Scr()
 }
@@ -90,6 +112,9 @@ sealed class Scr {
 class Nav(val open: (Scr) -> Unit, val back: () -> Unit, val sheet: (String) -> Unit, val label: String)
 
 private var searchQuery by mutableStateOf("")
+private var libraryQuery by mutableStateOf("")
+/** Borrados que deben terminar aunque el menú desaparezca. */
+private val io = MainScope()
 
 /* ---------------- utilidades ---------------- */
 
@@ -115,7 +140,7 @@ fun rememberPosition(): State<Long> = produceState(0L, Ui.controller, Ui.isPlayi
 
 @Composable
 fun SonoraApp() {
-    val dark = isSystemInDarkTheme()
+    val dark = when (Ui.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
     val scheme = if (dark) darkColorScheme(
         primary = Accent, background = Color.Black, surface = Color.Black, surfaceVariant = Color(0xFF1C1C1E),
         onBackground = Color.White, onSurface = Color.White, onSurfaceVariant = Color(0xFF98989F),
@@ -124,27 +149,83 @@ fun SonoraApp() {
         primary = Accent, background = Color.White, surface = Color.White, surfaceVariant = Color(0xFFF2F2F7),
         onSurfaceVariant = Color(0xFF8A8A8E), outlineVariant = Color(0xFFD8D8DC), surfaceContainerLow = Color(0xFFF2F2F7)
     )
-    MaterialTheme(colorScheme = scheme) {
-        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
+    val view = LocalView.current
+    SideEffect {
+        (view.context as? Activity)?.window?.let {
+            val bars = WindowCompat.getInsetsController(it, view)
+            bars.isAppearanceLightStatusBars = !dark
+            bars.isAppearanceLightNavigationBars = !dark
+        }
     }
+    var splash by rememberSaveable { mutableStateOf(!Ui.splashDone) }
+    MaterialTheme(colorScheme = scheme) {
+        LibraryData()
+        Box(Modifier.fillMaxSize()) {
+            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
+            AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(550))) {
+                SonoraSplashScreen { splash = false; Ui.splashDone = true }
+            }
+        }
+    }
+}
+
+/** Mantiene al día descargas, playlists y marcadores. */
+@Composable
+private fun LibraryData() {
+    val ctx = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { Downloads.migrate(ctx) }
+    LaunchedEffect(Unit) { Downloads.songs(ctx).collect { Ui.downloads = it } }
+    LaunchedEffect(Unit) { Downloads.jobs(ctx).collect { Ui.jobs = it } }
+    LaunchedEffect(Unit) { SonoraDb.get(ctx).library().playlists().collect { Ui.playlists = it } }
+    LaunchedEffect(Unit) { SonoraDb.get(ctx).library().items().collect { Ui.playlistItems = it } }
+    LaunchedEffect(Unit) { SonoraDb.get(ctx).library().bookmarks().collect { Ui.bookmarks = it } }
+    // cualquier cambio en la música del teléfono actualiza la lista al momento
+    DisposableEffect(Unit) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = Library.changed()
+        }
+        ctx.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+        ctx.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        onDispose { ctx.contentResolver.unregisterContentObserver(observer) }
+    }
+}
+
+/** "Volver a buscar canciones": registra archivos nuevos y relee MediaStore. */
+suspend fun rescan(ctx: Context) {
+    toast(ctx, "Buscando canciones…")
+    Library.scanNewFiles(ctx)
+    Art.forgetMissing()
+    Ui.device = Library.load(ctx)
+    Library.changed()
+    toast(ctx, "${Ui.device.size} canciones encontradas")
 }
 
 @Composable
 fun Gate() {
     val ctx = LocalContext.current
     val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-    fun has() = ContextCompat.checkSelfPermission(ctx, perm) == PackageManager.PERMISSION_GRANTED
-    var granted by remember { mutableStateOf(has()) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted = has() }
-    LaunchedEffect(Unit) {
-        if (!granted) {
-            val l = mutableListOf(perm)
-            if (Build.VERSION.SDK_INT >= 33) l += Manifest.permission.POST_NOTIFICATIONS
-            launcher.launch(l.toTypedArray())
-        }
+    fun has(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    var granted by remember { mutableStateOf(has(perm)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = has(perm)
+        Library.changed()
+    }
+    // se piden después de la bienvenida, para que no tapen la animación
+    LaunchedEffect(Ui.splashDone) {
+        if (!Ui.splashDone) return@LaunchedEffect
+        val missing = buildList {
+            add(perm)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT <= 28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }.filterNot { has(it) }
+        if (!granted || (Build.VERSION.SDK_INT <= 28 && missing.isNotEmpty())) launcher.launch(missing.toTypedArray())
     }
     LaunchedEffect(granted) {
-        if (granted) { Ui.songs = Library.load(ctx); Ui.loaded = true }
+        if (granted) Library.changes.collectLatest {
+            if (it > 0) delay(500) // agrupa las ráfagas de cambios
+            Ui.device = Library.load(ctx)
+            Ui.loaded = true
+        }
     }
     if (granted) MainScaffold() else Column(
         Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
@@ -157,7 +238,7 @@ fun Gate() {
         Spacer(Modifier.height(8.dp))
         Text("Para mostrar tus canciones, Sonora necesita permiso para leer la música de tu teléfono.", textAlign = TextAlign.Center, color = mu())
         Spacer(Modifier.height(24.dp))
-        Button(onClick = { if (has()) granted = true else launcher.launch(arrayOf(perm)) }, colors = ButtonDefaults.buttonColors(containerColor = Accent), modifier = Modifier.fillMaxWidth().height(50.dp)) {
+        Button(onClick = { if (has(perm)) granted = true else launcher.launch(arrayOf(perm)) }, colors = ButtonDefaults.buttonColors(containerColor = Accent), modifier = Modifier.fillMaxWidth().height(50.dp)) {
             Text("Permitir acceso a mi música", fontWeight = FontWeight.SemiBold)
         }
         TextButton(onClick = {
@@ -168,11 +249,12 @@ fun Gate() {
 
 @Composable
 fun MainScaffold() {
-    val labels = listOf("Inicio", "Biblioteca", "Buscar")
+    val labels = listOf("Inicio", "Biblioteca", "Playlists", "Buscar")
     var tab by remember { mutableIntStateOf(0) }
-    val stacks = remember { listOf(mutableStateListOf<Scr>(Scr.Home), mutableStateListOf<Scr>(Scr.Library), mutableStateListOf<Scr>(Scr.Search)) }
+    val stacks = remember { listOf(Scr.Home, Scr.Library, Scr.Playlists, Scr.Search).map { mutableStateListOf<Scr>(it) } }
     var npOpen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var overlay by remember { mutableStateOf<String?>(null) }
     val stack = stacks[tab]
     val nav = Nav(
         open = { npOpen = false; sheet = null; stack.add(it) },
@@ -189,6 +271,16 @@ fun MainScaffold() {
         }
     }
 
+    val ctx = LocalContext.current
+    val error = Ui.error
+    LaunchedEffect(error) {
+        if (error == null) return@LaunchedEffect
+        delay(1500) // el servicio reintenta solo; solo avisa si no se recuperó
+        if (Ui.controller?.playerError != null) toast(ctx, "No se pudo reproducir. Revisa tu conexión.")
+    }
+    DownloadDialog()
+    AddToPlaylistDialog()
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) { ScreenHost(stack.last(), nav) }
@@ -196,7 +288,11 @@ fun MainScaffold() {
             BottomBar(tab, labels) { i -> if (i == tab) { while (stack.size > 1) stack.removeAt(stack.lastIndex) } else tab = i }
         }
         AnimatedVisibility(npOpen, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-            NowPlaying(onClose = { npOpen = false }, nav = nav)
+            NowPlaying(onClose = { npOpen = false }, nav = nav, overlay = { overlay = it })
+        }
+        when (overlay) {
+            "karaoke" -> Karaoke { overlay = null }
+            "car" -> CarMode { overlay = null }
         }
     }
 
@@ -206,6 +302,9 @@ fun MainScaffold() {
                 "timer" -> TimerSheet { sheet = null }
                 "eq" -> EqSheet()
                 "queue" -> QueueSheet()
+                "speed" -> SpeedSheet()
+                "bookmarks" -> BookmarksSheet()
+                "tools" -> ToolsSheet(nav, { sheet = it }, { overlay = it }) { sheet = null }
                 "settings" -> SettingsSheet { sheet = it }
             }
         }
@@ -219,10 +318,15 @@ fun ScreenHost(scr: Scr, nav: Nav) {
         Scr.Home -> HomeScreen(nav)
         Scr.Library -> LibraryScreen(nav)
         Scr.Search -> SearchScreen(nav)
-        Scr.Songs -> SongListScreen("Canciones", songs, nav)
-        Scr.Favs -> SongListScreen("Favoritas", songs.filter { it.id in Ui.favs }, nav)
+        Scr.Songs -> SongListScreen("Canciones", Ui.sorted(songs), nav)
+        Scr.Favs -> SongListScreen("Favoritas", Ui.sorted(songs.filter { it.id in Ui.favs }), nav)
+        Scr.Playlists -> PlaylistsScreen(nav)
+        is Scr.PlaylistD -> PlaylistScreen(scr.id, nav)
+        Scr.Folders -> FoldersScreen(nav)
+        is Scr.FolderD -> SongListScreen(Folder(scr.path, emptyList()).name, Ui.sorted(songs.filter { it.folder == scr.path }), nav)
         Scr.Albums -> AlbumsScreen(nav)
         Scr.Artists -> ArtistsScreen(nav)
+        Scr.Downloaded -> DownloadsScreen(nav)
         is Scr.AlbumD -> AlbumScreen(scr.id, nav)
         is Scr.ArtistD -> ArtistScreen(scr.name, nav)
     }
@@ -271,8 +375,8 @@ fun SectionTitle(t: String, more: (() -> Unit)? = null) {
 fun PlayShuffle(list: List<Song>) {
     if (list.isEmpty()) return
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Pill("Reproducir", Icons.Rounded.PlayArrow, Modifier.weight(1f)) { Ui.play(list) }
-        Pill("Aleatorio", Icons.Rounded.Shuffle, Modifier.weight(1f)) { Ui.play(list, 0, true) }
+        Pill("Reproducir", Icons.Rounded.PlayArrow, Modifier.weight(1f)) { Ui.play(list, 0, false) }
+        Pill("Aleatoria", Icons.Rounded.Shuffle, Modifier.weight(1f)) { Ui.playShuffled(list) }
     }
 }
 
@@ -299,6 +403,7 @@ fun SongRow(s: Song, number: Int?, nav: Nav, onClick: () -> Unit) {
                 Text(if (number != null) s.artist.ifBlank { "Sin artista" } else sub(s), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, color = mu())
             }
             if (s.id in Ui.favs) Icon(Icons.Rounded.Star, null, tint = Accent, modifier = Modifier.size(14.dp))
+            if (s.video) Icon(Icons.Rounded.Videocam, "Video", tint = mu(), modifier = Modifier.padding(start = 6.dp).size(16.dp))
             if (number != null) Text(fmt(s.duration), color = mu(), fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
             SongMenu(s, nav, MaterialTheme.colorScheme.onBackground)
         }
@@ -317,12 +422,23 @@ fun SongMenu(s: Song, nav: Nav, tint: Color) {
                 onClick = { Ui.playNext(s); open = false; toast(ctx, "Sonará a continuación") })
             DropdownMenuItem(text = { Text("Reproducir después") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
                 onClick = { Ui.enqueue(s); open = false; toast(ctx, "Añadida a la cola") })
+            DropdownMenuItem(text = { Text("Agregar a playlist") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                onClick = { open = false; Ui.askPlaylist = s })
             val fav = s.id in Ui.favs
-            DropdownMenuItem(text = { Text(if (fav) "Quitar de Favoritas" else "Añadir a Favoritas") }, leadingIcon = { Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, null) },
+            if (!s.online) DropdownMenuItem(text = { Text(if (fav) "Quitar de Favoritas" else "Añadir a Favoritas") }, leadingIcon = { Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, null) },
                 onClick = { Ui.toggleFav(ctx, s.id); open = false })
-            if (s.artist.isNotBlank()) DropdownMenuItem(text = { Text("Ir al artista") }, leadingIcon = { Icon(Icons.Rounded.Person, null) },
+            if (s.artist.isNotBlank() && !s.online) DropdownMenuItem(text = { Text("Ir al artista") }, leadingIcon = { Icon(Icons.Rounded.Person, null) },
                 onClick = { open = false; nav.open(Scr.ArtistD(s.artist)) })
-            DropdownMenuItem(text = { Text("Ir al álbum") }, leadingIcon = { Icon(Icons.Rounded.Album, null) },
+            if (s.online) DropdownMenuItem(text = { Text("Descargar") }, leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                onClick = { open = false; Ui.askDownload = s })
+            if (s.downloaded) {
+                DropdownMenuItem(text = { Text("Eliminar descarga") }, leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                    onClick = {
+                        open = false; Ui.removeFromQueue(s.id)
+                        io.launch { if (!Downloads.delete(ctx.applicationContext, s)) toast(ctx, "Android no permite borrar ese archivo desde aquí") }
+                    })
+            }
+            if (s.remoteId == null && !s.video) DropdownMenuItem(text = { Text("Ir al álbum") }, leadingIcon = { Icon(Icons.Rounded.Album, null) },
                 onClick = { open = false; nav.open(Scr.AlbumD(s.albumId)) })
         }
     }
@@ -367,7 +483,7 @@ fun HomeScreen(nav: Nav) {
         else if (songs.isEmpty()) item { EmptyBox("No encontré canciones", "Guarda archivos MP3, M4A o FLAC en tu teléfono, por ejemplo en la carpeta Música o Descargas, y luego toca Ajustes › Volver a buscar canciones.") }
         else {
             if (pick != null) item {
-                Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).clickable { Ui.play(songs, 0, true) }) {
+                Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).clickable { Ui.playShuffled(songs) }) {
                     Cover(pick, Modifier.fillMaxSize(), 0.dp)
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f)), startY = 200f)))
                     Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
@@ -413,47 +529,94 @@ fun HomeScreen(nav: Nav) {
 @Composable
 fun LibraryScreen(nav: Nav) {
     val songs = Ui.songs
-    val recent = remember(songs) { songs.sortedByDescending { it.added }.take(10) }
     val nAlb = remember(songs) { Library.albums(songs).size }
     val nArt = remember(songs) { Library.artists(songs).size }
+    val nFol = remember(songs) { Library.folders(songs).size }
+    val q = libraryQuery.trim()
+    val list = remember(songs, Ui.sortBy, Ui.ascending, q) { Ui.sorted(if (q.isEmpty()) songs else songs.filter { Library.matches(it, q) }) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item {
+        item(key = "titulo") {
             LargeTitle("Biblioteca") {
-                IconButton(onClick = { scope.launch { Ui.songs = Library.load(ctx); toast(ctx, "${Ui.songs.size} canciones encontradas") } }) {
-                    Icon(Icons.Rounded.Refresh, "Buscar canciones nuevas", tint = Accent)
-                }
+                SortMenu()
+                IconButton(onClick = { scope.launch { rescan(ctx) } }) { Icon(Icons.Rounded.Refresh, "Volver a buscar canciones", tint = Accent) }
             }
         }
-        val rows = listOf(
-            Triple(Icons.Rounded.Person, "Artistas", nArt) to Scr.Artists,
-            Triple(Icons.Rounded.Album, "Álbumes", nAlb) to Scr.Albums,
-            Triple(Icons.Rounded.MusicNote, "Canciones", songs.size) to Scr.Songs,
-            Triple(Icons.Rounded.Star, "Favoritas", songs.count { it.id in Ui.favs }) to Scr.Favs
-        )
-        items(rows) { (t, scr) ->
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                Row(Modifier.fillMaxWidth().height(52.dp).clickable { nav.open(scr) }, verticalAlignment = Alignment.CenterVertically) {
-                    Icon(t.first, null, tint = Accent, modifier = Modifier.size(26.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Text(t.second, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                    Text("${t.third}", color = mu(), fontSize = 15.sp)
-                    Icon(Icons.Rounded.ChevronRight, null, tint = mu())
+        item(key = "buscar") { SearchField(libraryQuery, "Buscar en tu biblioteca", { libraryQuery = it }) }
+        item(key = "botones") { PlayShuffle(list) }
+        if (q.isEmpty()) {
+            val rows = listOf(
+                Triple(Icons.Rounded.Folder, "Carpetas", nFol) to Scr.Folders,
+                Triple(Icons.Rounded.Person, "Artistas", nArt) to Scr.Artists,
+                Triple(Icons.Rounded.Album, "Álbumes", nAlb) to Scr.Albums,
+                Triple(Icons.Rounded.MusicNote, "Canciones", songs.size) to Scr.Songs,
+                Triple(Icons.Rounded.Star, "Favoritas", songs.count { it.id in Ui.favs }) to Scr.Favs,
+                Triple(Icons.Rounded.Download, "Descargas", Ui.downloads.size) to Scr.Downloaded
+            )
+            items(rows, key = { it.first.second }) { (t, scr) ->
+                Column(Modifier.padding(horizontal = 20.dp)) {
+                    Row(Modifier.fillMaxWidth().height(50.dp).clickable { nav.open(scr) }, verticalAlignment = Alignment.CenterVertically) {
+                        Icon(t.first, null, tint = Accent, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text(t.second, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                        Text("${t.third}", color = mu(), fontSize = 15.sp)
+                        Icon(Icons.Rounded.ChevronRight, null, tint = mu())
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = line())
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = line())
             }
-        }
-        if (recent.isNotEmpty()) {
-            item { SectionTitle("Añadido recientemente") }
-            items(recent.chunked(2)) { pair ->
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    pair.forEach { s -> Box(Modifier.weight(1f)) { CardItem(s, s.title, s.artist, null) { Ui.play(recent, recent.indexOf(s)) } } }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
+            if (list.isNotEmpty()) item(key = "seccion") { SectionTitle(Ui.sortBy.label) }
+        } else if (list.isEmpty()) item(key = "vacio") { EmptyBox("Sin resultados", "Nada en tu biblioteca coincide con “$q”.") }
+        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> SongRow(s, null, nav) { Ui.play(list, i) } }
+    }
+}
+
+@Composable
+fun SortMenu() {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, "Ordenar por", tint = Accent) }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            Text("Ordenar por", color = mu(), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            SortBy.entries.forEach { by ->
+                DropdownMenuItem(text = { Text(by.label) },
+                    trailingIcon = { if (Ui.sortBy == by) Icon(Icons.Rounded.Check, null, tint = Accent) },
+                    onClick = { Ui.setSort(ctx, by, by.ascendingByDefault); open = false })
+            }
+            HorizontalDivider()
+            listOf(true to "Ascendente", false to "Descendente").forEach { (asc, label) ->
+                DropdownMenuItem(text = { Text(label) },
+                    trailingIcon = { if (Ui.ascending == asc) Icon(Icons.Rounded.Check, null, tint = Accent) },
+                    onClick = { Ui.setSort(ctx, Ui.sortBy, asc); open = false })
             }
         }
     }
+}
+
+@Composable
+fun SearchField(value: String, hint: String, onChange: (String) -> Unit, onSearch: (() -> Unit)? = null) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    BasicTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        textStyle = TextStyle(color = MaterialTheme.colorScheme.onBackground, fontSize = 17.sp),
+        cursorBrush = SolidColor(Accent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); onSearch?.invoke() }),
+        decorationBox = { inner ->
+            Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Search, "Buscar", tint = mu(), modifier = Modifier.clickable(enabled = onSearch != null) { keyboard?.hide(); onSearch?.invoke() })
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) Text(hint, color = mu(), fontSize = 17.sp)
+                    inner()
+                }
+                if (value.isNotEmpty()) IconButton(onClick = { onChange("") }) { Icon(Icons.Rounded.Cancel, "Borrar", tint = mu()) }
+            }
+        }
+    )
 }
 
 @Composable
@@ -540,7 +703,7 @@ fun ArtistScreen(name: String, nav: Nav) {
             }
         }
         item { PlayShuffle(songs) }
-        if (albums.size > 1 || albums.firstOrNull()?.songs?.size != songs.size) {
+        if (albums.size > 1 || (albums.size == 1 && albums[0].songs.size != songs.size)) {
             item { SectionTitle("Álbumes") }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -559,28 +722,22 @@ fun SearchScreen(nav: Nav) {
     val songs = Ui.songs
     val res = remember(q, songs) { if (q.isEmpty()) emptyList() else songs.filter { "${it.title} ${it.artist} ${it.album}".lowercase().contains(q) } }
     val arts = remember(q, songs) { if (q.isEmpty()) emptyList() else Library.artists(songs).filter { it.name.lowercase().contains(q) } }
+    val online = OnlineSearch.active
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item { LargeTitle("Buscar") }
         item {
-            BasicTextField(
-                value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
-                textStyle = TextStyle(color = MaterialTheme.colorScheme.onBackground, fontSize = 17.sp),
-                cursorBrush = SolidColor(Accent),
-                decorationBox = { inner ->
-                    Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Search, null, tint = mu())
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) {
-                            if (searchQuery.isEmpty()) Text("Canciones, artistas, álbumes", color = mu(), fontSize = 17.sp)
-                            inner()
-                        }
-                        if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Rounded.Cancel, "Borrar", tint = mu()) }
-                    }
-                }
-            )
+            Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Toggle("Mi música", Icons.Rounded.LibraryMusic, !online, Modifier.weight(1f)) { OnlineSearch.active = false }
+                Toggle("YouTube", Icons.Rounded.Public, online, Modifier.weight(1f)) { OnlineSearch.active = true }
+            }
         }
-        if (q.isEmpty()) {
+        item {
+            SearchField(searchQuery, if (online) "Buscar en YouTube" else "Canciones, artistas, álbumes",
+                { searchQuery = it; if (it.isEmpty()) OnlineSearch.clear() },
+                if (online) ({ OnlineSearch.search(searchQuery) }) else null)
+        }
+        if (online) onlineResults(nav)
+        else if (q.isEmpty()) {
             item { SectionTitle("Explorar") }
             val tiles = listOf("Canciones" to Scr.Songs, "Artistas" to Scr.Artists, "Álbumes" to Scr.Albums, "Favoritas" to Scr.Favs)
             items(tiles.chunked(2)) { pair ->
@@ -594,7 +751,7 @@ fun SearchScreen(nav: Nav) {
         } else {
             if (arts.isNotEmpty()) item {
                 LazyRow(contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(arts) { a -> CardItem(a.cover, a.name, "Artista", 110.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
+                    items(arts, key = { it.name }) { a -> CardItem(a.cover, a.name, "Artista", 110.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
                 }
             }
             if (res.isEmpty() && arts.isEmpty()) item { EmptyBox("Sin resultados", "No hay canciones en tu teléfono que coincidan con “$searchQuery”.") }
@@ -620,6 +777,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
                 Text(s.artist.ifBlank { "Sin artista" }, fontSize = 13.sp, color = mu(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (Sleep.active) Icon(Icons.Rounded.Bedtime, "Temporizador activo", tint = Accent, modifier = Modifier.size(16.dp))
+            if (Ui.buffering) CircularProgressIndicator(Modifier.size(18.dp), color = Accent, strokeWidth = 2.dp)
             IconButton(onClick = { Ui.toggle() }) { Icon(if (Ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", modifier = Modifier.size(30.dp)) }
             IconButton(onClick = { Ui.next() }) { Icon(Icons.Rounded.FastForward, "Siguiente", modifier = Modifier.size(28.dp)) }
         }
@@ -629,7 +787,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
 
 @Composable
 fun BottomBar(tab: Int, labels: List<String>, onTab: (Int) -> Unit) {
-    val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.Rounded.Search)
+    val icons = listOf(Icons.Rounded.Home, Icons.Rounded.LibraryMusic, Icons.AutoMirrored.Rounded.QueueMusic, Icons.Rounded.Search)
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         HorizontalDivider(thickness = 0.5.dp, color = line())
         Row(Modifier.fillMaxWidth().navigationBarsPadding().height(56.dp)) {
@@ -666,7 +824,7 @@ fun ThinSlider(value: Float, onChange: (Float) -> Unit, onDone: (Float) -> Unit,
 }
 
 @Composable
-fun NowPlaying(onClose: () -> Unit, nav: Nav) {
+fun NowPlaying(onClose: () -> Unit, nav: Nav, overlay: (String) -> Unit) {
     val ctx = LocalContext.current
     val s = Ui.current()
     if (s == null) { LaunchedEffect(Unit) { onClose() }; return }
@@ -689,23 +847,20 @@ fun NowPlaying(onClose: () -> Unit, nav: Nav) {
             Box(Modifier.fillMaxWidth().height(34.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(40.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(white.copy(alpha = .45f)))
             }
+            if (s.hasVideo) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AudioVideoSwitch() }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                 val side = min(maxWidth.value, maxHeight.value).dp
                 val scale by animateFloatAsState(if (Ui.isPlaying) 1f else .8f, spring(dampingRatio = .6f), label = "portada")
-                Cover(s, Modifier.size(side).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(24.dp, RoundedCornerShape(12.dp)), 12.dp)
+                if (s.hasVideo && Ui.videoMode) VideoSurface(Modifier.fillMaxSize())
+                else Cover(s, Modifier.size(side).graphicsLayer { scaleX = scale; scaleY = scale }.shadow(24.dp, RoundedCornerShape(12.dp)), 12.dp)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(s.title, color = white, fontSize = 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.artist.ifBlank { "Sin artista" }, color = white.copy(alpha = .62f), fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                val fav = s.id in Ui.favs
-                Box(Modifier.size(34.dp).clip(CircleShape).background(white.copy(alpha = .16f)).clickable { Ui.toggleFav(ctx, s.id) }, contentAlignment = Alignment.Center) {
-                    Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Favorita", tint = white, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.size(34.dp).clip(CircleShape).background(white.copy(alpha = .16f)), contentAlignment = Alignment.Center) {
-                    SongMenu(s, nav, white)
+                Box(Modifier.size(38.dp).clip(CircleShape).background(white.copy(alpha = .16f)).clickable { nav.sheet("tools") }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.MoreVert, "Más opciones", tint = white, modifier = Modifier.size(22.dp))
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -718,17 +873,12 @@ fun NowPlaying(onClose: () -> Unit, nav: Nav) {
                 Text(fmt(shown), color = white.copy(alpha = .55f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text("-" + fmt(dur - shown), color = white.copy(alpha = .55f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { Ui.prev() }, Modifier.size(76.dp)) { Icon(Icons.Rounded.FastRewind, "Anterior", tint = white, modifier = Modifier.size(46.dp)) }
-                IconButton(onClick = { Ui.toggle() }, Modifier.size(84.dp)) { Icon(if (Ui.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", tint = white, modifier = Modifier.size(62.dp)) }
-                IconButton(onClick = { Ui.next() }, Modifier.size(76.dp)) { Icon(Icons.Rounded.FastForward, "Siguiente", tint = white, modifier = Modifier.size(46.dp)) }
-            }
+            Transport()
             VolumeRow()
-            val eqOn = remember(Eq.version) { try { Eq.eq?.enabled == true } catch (_: Throwable) { false } }
-            Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), horizontalArrangement = Arrangement.SpaceAround) {
-                BottomBtn(Icons.Rounded.Bedtime, "Temporizador", Sleep.active) { nav.sheet("timer") }
-                BottomBtn(Icons.Rounded.GraphicEq, "Ecualizador", eqOn) { nav.sheet("eq") }
-                BottomBtn(Icons.AutoMirrored.Rounded.QueueMusic, "A continuación", false) { nav.sheet("queue") }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceAround) {
+                BottomBtn(Icons.Rounded.Mic, "Karaoke y letra", false) { overlay("karaoke") }
+                if (s.online) BottomBtn(Icons.Rounded.Download, "Descargar", false) { Ui.askDownload = s }
+                BottomBtn(Icons.AutoMirrored.Rounded.QueueMusic, "Cola de reproducción", false) { nav.sheet("queue") }
             }
         }
     }
@@ -866,37 +1016,6 @@ fun EqSheet() {
 }
 
 @Composable
-fun QueueSheet() {
-    val up = Ui.upcoming
-    Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
-        SheetHeader("A continuación")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-            val rep = Ui.repeat
-            Toggle("Aleatorio", Icons.Rounded.Shuffle, Ui.shuffle, Modifier.weight(1f)) { Ui.toggleShuffle() }
-            Toggle(if (rep == androidx.media3.common.Player.REPEAT_MODE_ONE) "Repetir 1" else "Repetir",
-                if (rep == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                rep != androidx.media3.common.Player.REPEAT_MODE_OFF, Modifier.weight(1f)) { Ui.cycleRepeat() }
-        }
-        if (up.isEmpty()) Text("La cola está vacía.", color = mu())
-        LazyColumn(Modifier.heightIn(max = 520.dp)) {
-            itemsIndexed(up) { k, (idx, id) ->
-                val s = Ui.song(id) ?: return@itemsIndexed
-                Row(Modifier.fillMaxWidth().clickable { Ui.controller?.seekToDefaultPosition(idx); Ui.controller?.play() }.height(60.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Cover(s, Modifier.size(44.dp), 5.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (k == 0) Accent else MaterialTheme.colorScheme.onBackground)
-                        Text(s.artist.ifBlank { "Sin artista" }, fontSize = 13.sp, color = mu(), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (k == 0) Text("Sonando", color = Accent, fontSize = 13.sp)
-                    else IconButton(onClick = { Ui.controller?.removeMediaItem(idx) }) { Icon(Icons.Rounded.Close, "Quitar", tint = mu()) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun Toggle(t: String, ic: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Row(modifier.height(46.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Accent else MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -915,6 +1034,11 @@ fun SettingsSheet(open: (String) -> Unit) {
     var resume by remember { mutableStateOf(Prefs.resumeOnConnect(ctx)) }
     Column(Modifier.padding(horizontal = 18.dp).padding(bottom = 24.dp).navigationBarsPadding()) {
         SheetHeader("Ajustes")
+        Text("Apariencia", fontWeight = FontWeight.SemiBold, color = mu(), modifier = Modifier.padding(bottom = 6.dp))
+        Row(Modifier.padding(bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Triple("system", "Sistema", Icons.Rounded.PhoneAndroid), Triple("light", "Claro", Icons.Rounded.LightMode), Triple("dark", "Noche", Icons.Rounded.DarkMode))
+                .forEach { (value, label, icon) -> Toggle(label, icon, Ui.theme == value, Modifier.weight(1f)) { Ui.setTheme(ctx, value) } }
+        }
         Text("Audífonos", fontWeight = FontWeight.SemiBold, color = mu(), modifier = Modifier.padding(bottom = 6.dp))
         Group {
             SwitchRow("Pausar al quitar los audífonos", pause) { pause = it; p.edit().putBoolean("pause_unplug", it).apply(); Core.player?.setHandleAudioBecomingNoisy(it) }
@@ -925,10 +1049,10 @@ fun SettingsSheet(open: (String) -> Unit) {
             GroupRow("Temporizador", trailing = if (Sleep.active) "Activo" else null) { open("timer") }
             GroupRow("Ecualizador") { open("eq") }
             GroupRow("Volver a buscar canciones", last = true) {
-                scope.launch { Ui.songs = Library.load(ctx); toast(ctx, "${Ui.songs.size} canciones encontradas") }
+                scope.launch { rescan(ctx) }
             }
         }
-        Text("${Ui.songs.size} canciones en tu teléfono. La música sigue sonando con la pantalla bloqueada y los controles aparecen en la pantalla de bloqueo y en las notificaciones.",
+        Text("${Ui.device.size} canciones en tu teléfono. La música sigue sonando con la pantalla bloqueada y los controles aparecen en la pantalla de bloqueo y en las notificaciones.",
             color = mu(), fontSize = 13.sp)
     }
 }

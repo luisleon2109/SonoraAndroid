@@ -13,6 +13,20 @@ Es una app con diseño al estilo Apple Music que reproduce las canciones que ya 
 - Se pausa sola si entra una llamada.
 - Puedes agregar canciones a la cola, poner aleatorio y repetir.
 
+## Online y sin conexión
+- **Buscar › YouTube:** busca sin cuentas ni llaves de API. Los resultados suenan en segundo plano.
+- En el reproductor puedes cambiar entre **Audio** y **Video** (hasta 720p).
+- **Descargar** guarda en `Música/Sonora` (.m4a) o `Movies/Sonora` (.mp4). Otros reproductores los ven y no se borran al desinstalar.
+- El motor es [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (licencia GPLv3: si compartes la app, debes compartir su código). Si YouTube cambia y deja de funcionar, sube la versión en `app/build.gradle.kts`.
+- Descargar de YouTube va contra sus condiciones de uso. Úsalo con contenido que tengas derecho a guardar.
+
+## Biblioteca y reproductor
+- Playlists, carpetas, búsqueda y orden (recientes, nombre, fecha, duración).
+- Reproducir / Aleatoria, repetición (continuo, una canción, sin bucle) y cola que se reordena arrastrando.
+- Menú ⋮ del reproductor: karaoke y letra, ecualizador, velocidad y tono, temporizador, marcadores y modo coche.
+- Las letras se buscan en [lrclib.net](https://lrclib.net) (se envían título y artista); también puedes cargar un `.lrc`.
+- Apariencia: sistema, claro o noche.
+
 ## Cómo conseguir el APK (sin computadora potente)
 1. Crea una cuenta gratis en https://github.com
 2. Toca **+ › New repository**, ponle de nombre `sonora` y créalo.

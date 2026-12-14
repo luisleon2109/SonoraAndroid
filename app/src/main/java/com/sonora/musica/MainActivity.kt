@@ -16,7 +16,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        Ui.loadFavs(this)
+        Core.context = applicationContext
+        Ui.load(this)
         setContent { SonoraApp() }
     }
 

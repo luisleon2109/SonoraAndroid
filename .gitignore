@@ -3,3 +3,7 @@ build/
 local.properties
 .idea/
 *.iml
+.kotlin/
+Sonora-APK/
+keystore_backup/
+*.keystore

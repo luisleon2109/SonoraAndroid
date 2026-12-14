@@ -1,22 +1,62 @@
 package com.sonora.musica
 
 import android.content.Context
+import android.os.Bundle
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import kotlin.random.Random
 
+/** Una canción en la cola. key no cambia al reordenar. */
+data class QueueEntry(val index: Int, val id: Long, val key: String)
+
+enum class SortBy(val label: String, val ascendingByDefault: Boolean) {
+    ADDED("Más recientes", false), TITLE("Por nombre", true), MODIFIED("Por fecha", false), DURATION("Por duración", true)
+}
+
+/** Posición de cada canción en la lista original, para deshacer la mezcla. */
+private const val ORDER = "q"
+private val MediaItem.order get() = requestMetadata.extras?.getDouble(ORDER) ?: 0.0
+
+private fun MediaItem.withOrder(q: Double): MediaItem = buildUpon()
+    .setRequestMetadata(requestMetadata.buildUpon().setExtras(Bundle().apply { putDouble(ORDER, q) }).build())
+    .build()
+
 /** Estado de la pantalla, sincronizado con el reproductor del servicio. */
 object Ui {
-    var controller by mutableStateOf<MediaController?>(null)
+    var controller by mutableStateOf<Player?>(null)
         private set
-    var songs by mutableStateOf<List<Song>>(emptyList())
+    /** Canciones guardadas en el teléfono. */
+    var device by mutableStateOf<List<Song>>(emptyList())
+    var downloads by mutableStateOf<List<Song>>(emptyList())
+    var jobs by mutableStateOf<List<Job>>(emptyList())
+    /** Biblioteca completa: teléfono + descargas, sin repetir los archivos descargados. */
+    val songs: List<Song> by derivedStateOf {
+        if (downloads.isEmpty()) device.sortedBy { it.title.lowercase() } else {
+            val own = downloads.mapNotNullTo(HashSet()) { d -> d.mediaId.takeIf { it > 0 } }
+            (device.filterNot { it.id in own } + downloads).sortedBy { it.title.lowercase() }
+        }
+    }
+    /** Resultados online que están en la cola. */
+    private val extras = mutableStateMapOf<Long, Song>()
+
+    var playlists by mutableStateOf<List<Playlist>>(emptyList())
+    var playlistItems by mutableStateOf<List<PlaylistItem>>(emptyList())
+    var bookmarks by mutableStateOf<List<Bookmark>>(emptyList())
+
     var loaded by mutableStateOf(false)
+    var splashDone by mutableStateOf(false)
     var isPlaying by mutableStateOf(false)
         private set
     var currentId by mutableStateOf<Long?>(null)
@@ -25,31 +65,85 @@ object Ui {
         private set
     var shuffle by mutableStateOf(false)
         private set
-    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_ALL)
         private set
-    /** Pares (posición en la cola, id de canción) en el orden en que van a sonar. */
-    var upcoming by mutableStateOf<List<Pair<Int, Long>>>(emptyList())
+    var speed by mutableFloatStateOf(1f)
+        private set
+    var pitch by mutableFloatStateOf(1f)
+        private set
+    var upcoming by mutableStateOf<List<QueueEntry>>(emptyList())
         private set
     var favs by mutableStateOf<Set<Long>>(emptySet())
+        private set
+    var videoMode by mutableStateOf(false)
+        private set
+    var videoAspect by mutableFloatStateOf(16f / 9f)
+        private set
+    var buffering by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<PlaybackException?>(null)
+        private set
+
+    var askDownload by mutableStateOf<Song?>(null)
+    var askPlaylist by mutableStateOf<Song?>(null)
+    var theme by mutableStateOf("system")
+        private set
+    var sortBy by mutableStateOf(SortBy.ADDED)
+        private set
+    var ascending by mutableStateOf(false)
         private set
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = sync()
     }
 
-    fun attach(c: MediaController) {
+    fun attach(c: Player) {
         controller = c
         c.addListener(listener)
+        videoTrack(true)
         sync()
     }
 
     fun detach() {
+        videoTrack(false) // en segundo plano solo se necesita el sonido
         controller?.removeListener(listener)
         controller = null
     }
 
-    fun loadFavs(ctx: Context) {
-        favs = Prefs.p(ctx).getStringSet("favs", emptySet())!!.mapNotNull { it.toLongOrNull() }.toSet()
+    private fun videoTrack(enabled: Boolean) {
+        val c = controller as? MediaController ?: return
+        c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled).build()
+    }
+
+    fun load(ctx: Context) {
+        val p = Prefs.p(ctx)
+        favs = p.getStringSet("favs", emptySet())!!.mapNotNull { it.toLongOrNull() }.toSet()
+        shuffle = p.getBoolean("shuffle", false)
+        theme = p.getString("theme", "system")!!
+        sortBy = SortBy.entries.firstOrNull { it.name == p.getString("sort", null) } ?: SortBy.ADDED
+        ascending = p.getBoolean("sort_asc", sortBy.ascendingByDefault)
+    }
+
+    fun setTheme(ctx: Context, value: String) {
+        theme = value
+        Prefs.p(ctx).edit().putString("theme", value).apply()
+    }
+
+    fun setSort(ctx: Context, by: SortBy, asc: Boolean) {
+        sortBy = by
+        ascending = asc
+        Prefs.p(ctx).edit().putString("sort", by.name).putBoolean("sort_asc", asc).apply()
+    }
+
+    fun sorted(list: List<Song>): List<Song> {
+        val out = when (sortBy) {
+            SortBy.ADDED -> list.sortedBy { it.added }
+            SortBy.TITLE -> list.sortedBy { it.title.lowercase() }
+            SortBy.MODIFIED -> list.sortedBy { it.modified }
+            SortBy.DURATION -> list.sortedBy { it.duration }
+        }
+        return if (ascending) out else out.asReversed()
     }
 
     fun sync() {
@@ -57,71 +151,164 @@ object Ui {
         isPlaying = c.isPlaying
         currentId = c.currentMediaItem?.mediaId?.toLongOrNull()
         duration = c.duration.coerceAtLeast(0)
-        shuffle = c.shuffleModeEnabled
         repeat = c.repeatMode
-        val tl = c.currentTimeline
-        val out = ArrayList<Pair<Int, Long>>()
-        var i = c.currentMediaItemIndex
-        if (!tl.isEmpty && i != C.INDEX_UNSET && i < c.mediaItemCount) {
-            out += i to (c.getMediaItemAt(i).mediaId.toLongOrNull() ?: 0L)
-            var n = 0
-            while (n < 300) {
-                i = tl.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
-                if (i == C.INDEX_UNSET) break
-                out += i to (c.getMediaItemAt(i).mediaId.toLongOrNull() ?: 0L)
-                n++
+        speed = c.playbackParameters.speed
+        pitch = c.playbackParameters.pitch
+        buffering = c.playbackState == Player.STATE_BUFFERING
+        error = c.playerError
+        val size = c.videoSize
+        if (size.width > 0 && size.height > 0) videoAspect = size.width * size.pixelWidthHeightRatio / size.height
+
+        val out = ArrayList<QueueEntry>()
+        val seen = HashMap<String, Int>()
+        val start = c.currentMediaItemIndex
+        if (c.mediaItemCount > 0) {
+            for (i in start until minOf(c.mediaItemCount, start + 300)) {
+                val m = c.getMediaItemAt(i)
+                val base = "${m.mediaId}:${m.order}"
+                val n = (seen[base] ?: 0) + 1
+                seen[base] = n
+                out += QueueEntry(i, m.mediaId.toLongOrNull() ?: 0L, "$base:$n")
             }
         }
         upcoming = out
     }
 
-    fun current(): Song? = currentId?.let { id -> songs.firstOrNull { it.id == id } }
-    fun song(id: Long): Song? = songs.firstOrNull { it.id == id }
+    fun current(): Song? = currentId?.let { song(it) }
+    fun song(id: Long): Song? = songs.firstOrNull { it.id == id } ?: extras[id]
 
-    fun play(list: List<Song>, index: Int = 0, shuffled: Boolean = false) {
+    private fun remember(list: List<Song>) = list.forEach { if (it.online) extras[it.id] = it }
+
+    private fun saveShuffle(on: Boolean) {
+        shuffle = on
+        Core.context?.let { Prefs.p(it).edit().putBoolean("shuffle", on).apply() }
+    }
+
+    /**
+     * Pone la lista en la cola. Mezclar reordena la cola de verdad: ninguna canción se repite
+     * hasta terminar la lista y "A continuación" muestra exactamente lo que va a sonar.
+     */
+    fun play(list: List<Song>, index: Int = 0, shuffled: Boolean = shuffle) {
         val c = controller ?: return
         if (list.isEmpty()) return
-        val start = if (shuffled) Random.nextInt(list.size) else index.coerceIn(0, list.size - 1)
-        c.setMediaItems(list.map { it.item() }, start, 0L)
-        c.shuffleModeEnabled = shuffled
+        saveShuffle(shuffled)
+        remember(list)
+        val start = index.coerceIn(0, list.size - 1)
+        if (list[start].video) videoMode = true
+        var items = list.mapIndexed { i, s -> s.item(videoMode).withOrder(i.toDouble()) }
+        if (shuffled) items = listOf(items[start]) + items.filterIndexed { i, _ -> i != start }.shuffled()
+        c.shuffleModeEnabled = false
+        c.setMediaItems(items, if (shuffled) 0 else start, 0L)
         c.prepare()
         c.play()
+    }
+
+    /** Botón "Aleatoria": empieza por una canción al azar. */
+    fun playShuffled(list: List<Song>) {
+        if (list.isNotEmpty()) play(list, Random.nextInt(list.size), true)
+    }
+
+    fun toggleShuffle() {
+        val on = !shuffle
+        saveShuffle(on)
+        val c = controller ?: return
+        val count = c.mediaItemCount
+        if (count < 2) return
+        val current = c.currentMediaItemIndex
+        val playing = c.getMediaItemAt(current).order
+        val others = (0 until count).filter { it != current }.map { c.getMediaItemAt(it) }
+        c.moveMediaItem(current, 0) // la que suena no se interrumpe
+        if (on) c.replaceMediaItems(1, count, others.shuffled())
+        else {
+            val (before, after) = others.sortedBy { it.order }.partition { it.order < playing }
+            c.removeMediaItems(1, count)
+            c.addMediaItems(after)
+            c.addMediaItems(0, before)
+        }
+    }
+
+    /** Continuo (toda la lista) → repetir una → lineal. */
+    fun cycleRepeat() {
+        controller?.let {
+            it.repeatMode = when (it.repeatMode) {
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
+                else -> Player.REPEAT_MODE_ALL
+            }
+        }
+    }
+
+    /** Cambia entre solo audio y video sin perder la posición. */
+    fun changeVideoMode(video: Boolean) {
+        if (video == videoMode) return
+        videoMode = video
+        val c = controller ?: return
+        val queue = List(c.mediaItemCount) { c.getMediaItemAt(it) }
+        val inQueue = queue.map { m -> m.mediaId.toLongOrNull()?.let { song(it) } }
+        if (inQueue.none { it?.online == true }) return // los archivos locales no cambian
+        val items = inQueue.mapIndexed { i, s -> s?.item(video)?.withOrder(queue[i].order) ?: queue[i] }
+        c.setMediaItems(items, c.currentMediaItemIndex, c.currentPosition)
+        c.prepare()
+    }
+
+    /** Quita de la cola una canción que se borró. */
+    fun removeFromQueue(id: Long) {
+        val c = controller ?: return
+        for (i in c.mediaItemCount - 1 downTo 0) if (c.getMediaItemAt(i).mediaId == id.toString()) c.removeMediaItem(i)
+    }
+
+    fun moveInQueue(from: Int, to: Int) {
+        val c = controller ?: return
+        if (from in 0 until c.mediaItemCount && to in 0 until c.mediaItemCount) c.moveMediaItem(from, to)
     }
 
     fun toggle() {
         val c = controller ?: return
         if (c.isPlaying) { c.pause(); return }
-        if (c.mediaItemCount == 0) { play(songs, 0, true); return }
+        if (c.mediaItemCount == 0) { playShuffled(songs); return }
         if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition()
         if (c.playbackState == Player.STATE_IDLE) c.prepare()
         c.play()
     }
 
-    fun next() = controller?.seekToNext()
-    fun prev() = controller?.seekToPrevious()
+    fun next() { controller?.seekToNext(); recover() }
+    fun prev() { controller?.seekToPrevious(); recover() }
+
+    /** Después de un error el reproductor queda detenido hasta prepararlo otra vez. */
+    fun recover() {
+        controller?.let { if (it.playerError != null) it.prepare() }
+    }
+
+    /** Toca una canción (la agrega si hace falta) en una posición concreta. Para los marcadores. */
+    fun playAt(s: Song, positionMs: Long) {
+        val c = controller ?: return
+        if (currentId != s.id) play(listOf(s))
+        c.seekTo(positionMs)
+        recover()
+        c.play()
+    }
 
     fun playNext(s: Song) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) { play(listOf(s)); return }
-        c.addMediaItem(c.currentMediaItemIndex + 1, s.item())
+        val playing = c.currentMediaItem
+        if (playing == null) { play(listOf(s)); return }
+        remember(listOf(s))
+        val here = playing.order
+        val following = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).order }.filter { it > here }.minOrNull() ?: (here + 1)
+        c.addMediaItem(c.currentMediaItemIndex + 1, s.item(videoMode).withOrder((here + following) / 2))
     }
 
     fun enqueue(s: Song) {
         val c = controller ?: return
         if (c.mediaItemCount == 0) { play(listOf(s)); return }
-        c.addMediaItem(s.item())
+        remember(listOf(s))
+        val last = (0 until c.mediaItemCount).maxOf { c.getMediaItemAt(it).order }
+        c.addMediaItem(s.item(videoMode).withOrder(last + 1))
     }
 
-    fun toggleShuffle() { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }
-
-    fun cycleRepeat() {
-        controller?.let {
-            it.repeatMode = when (it.repeatMode) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
-        }
+    fun setSpeed(ctx: Context, newSpeed: Float, newPitch: Float) {
+        controller?.playbackParameters = PlaybackParameters(newSpeed, newPitch)
+        Prefs.p(ctx).edit().putFloat("speed", newSpeed).putFloat("pitch", newPitch).apply()
     }
 
     fun toggleFav(ctx: Context, id: Long) {

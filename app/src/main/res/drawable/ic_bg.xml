@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Morado abajo a la izquierda, rojo coral arriba a la derecha -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <gradient android:angle="315" android:startColor="#FF2D55" android:endColor="#8A5CFF" />
+    <gradient android:angle="45" android:startColor="#FF6300F5" android:centerColor="#FFC62376" android:endColor="#FFFA653A" />
 </shape>

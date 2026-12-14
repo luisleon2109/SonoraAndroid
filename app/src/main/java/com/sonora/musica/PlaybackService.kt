@@ -3,11 +3,21 @@ package com.sonora.musica
 import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.Intent
+import android.net.Uri
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
+import androidx.media3.common.PlaybackParameters
 import android.provider.MediaStore
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -52,7 +62,16 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // Los enlaces "sonora://yt/<id>" se convierten en el enlace real justo antes de sonar.
+        val data = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Http.client))) { spec ->
+            if (spec.uri.scheme != "sonora") spec else {
+                val s = YouTube.streams(spec.uri.lastPathSegment!!)
+                val media = (if (spec.uri.getQueryParameter("k") == "video") s.video ?: s.muxed ?: s.audio else s.audio ?: s.muxed)!!
+                spec.buildUpon().setUri(Uri.parse(media.url)).setHttpRequestHeaders(mapOf("User-Agent" to media.userAgent)).build()
+            }
+        }
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(SonoraSources(DefaultMediaSourceFactory(this).setDataSourceFactory(data)))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -61,10 +80,37 @@ class PlaybackService : MediaSessionService() {
                 true // pausa si entra una llamada u otra app usa el audio
             )
             .setHandleAudioBecomingNoisy(Prefs.pauseOnUnplug(this)) // pausa al quitar audífonos
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         player.addListener(object : Player.Listener {
+            private var retries = 0
+            private var skipped = 0
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) { retries = 0; skipped = 0 }
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                Prefs.p(this@PlaybackService).edit().putInt("repeat", repeatMode).apply()
+            }
+
+            // La música no se detiene por una canción que falla: pide un enlace nuevo o pasa a la siguiente.
+            override fun onPlayerError(error: PlaybackException) {
+                val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
+                if (uri.scheme == "sonora" && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && retries < 2) {
+                    retries++
+                    YouTube.forget(uri.lastPathSegment!!)
+                    player.prepare()
+                } else if (player.playWhenReady && player.hasNextMediaItem() && skipped < 3) {
+                    skipped++ // con un límite: sin internet no debe recorrer toda la cola
+                    retries = 0
+                    Toast.makeText(this@PlaybackService, "No se pudo reproducir, pasando a la siguiente", Toast.LENGTH_SHORT).show()
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                }
+            }
+
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 when {
                     !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> pausedByUnplug = true
@@ -78,7 +124,12 @@ class PlaybackService : MediaSessionService() {
             }
         })
 
+        // Reproducción continua: por defecto toda la lista se repite.
+        val prefs = Prefs.p(this)
+        player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_ALL)
+        player.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f), prefs.getFloat("pitch", 1f))
         Core.player = player
+        Core.context = applicationContext
         Eq.attach(this, player.audioSessionId)
 
         val open = packageManager.getLaunchIntentForPackage(packageName)
@@ -98,7 +149,10 @@ class PlaybackService : MediaSessionService() {
                 ): ListenableFuture<MutableList<MediaItem>> {
                     val out = mediaItems.map { item ->
                         val id = item.mediaId.toLongOrNull()
-                        if (id == null) item
+                        // Solo la propia app puede indicar una ruta (online y descargas).
+                        val own = item.requestMetadata.mediaUri.takeIf { controller.packageName == packageName }
+                        if (own != null) item.buildUpon().setUri(own).build()
+                        else if (id == null) item
                         else item.buildUpon()
                             .setUri(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id))
                             .build()
@@ -131,5 +185,15 @@ class PlaybackService : MediaSessionService() {
         session = null
         Core.player = null
         super.onDestroy()
+    }
+}
+
+/** En modo video YouTube entrega imagen y sonido por separado: aquí se reproducen juntos. */
+private class SonoraSources(private val base: MediaSource.Factory) : MediaSource.Factory by base {
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val uri = mediaItem.localConfiguration?.uri
+        if (uri?.scheme != "sonora" || uri.getQueryParameter("k") != "video") return base.createMediaSource(mediaItem)
+        val audio = uri.buildUpon().clearQuery().appendQueryParameter("k", "audio").build()
+        return MergingMediaSource(base.createMediaSource(mediaItem), base.createMediaSource(mediaItem.buildUpon().setUri(audio).build()))
     }
 }

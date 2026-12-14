@@ -17,6 +17,8 @@ import androidx.media3.exoplayer.ExoPlayer
 /** Objetos compartidos dentro de la app (el servicio y la pantalla viven en el mismo proceso). */
 object Core {
     var player: ExoPlayer? = null
+    /** Contexto de la aplicación (no de una pantalla). */
+    var context: Context? = null
 }
 
 object Prefs {
