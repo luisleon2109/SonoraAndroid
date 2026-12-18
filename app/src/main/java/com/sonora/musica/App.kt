@@ -384,24 +384,10 @@ fun Cover(s: Song?, modifier: Modifier, corner: Dp = 6.dp, label: String? = null
         val b = bmp
         if (b == null) Text(initials(name), color = Color.White.copy(alpha = .92f), fontWeight = FontWeight.ExtraBold, fontSize = (maxWidth.value * .3f).sp)
         else {
-            val ratio = b.width.toFloat() / b.height
-            // cuadrada o casi: llena el recuadro. Rectangular (miniaturas 16:9): se ve completa sobre un fondo suave de sí misma
-            if (!smart || circle || ratio in 0.85f..1.15f) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else {
-                val soft = remember(b) { softBackdrop(b) }
-                Image(soft, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium)
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .18f)))
-                Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            }
+            // siempre llena el recuadro cuadrado, recortando un poco los lados si la imagen es rectangular
+            Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
     }
-}
-
-/** Versión diminuta del centro de la imagen: al estirarla queda como un desenfoque, sin costo al desplazarse. */
-private fun softBackdrop(b: Bitmap): ImageBitmap {
-    val side = minOf(b.width, b.height)
-    val square = Bitmap.createBitmap(b, (b.width - side) / 2, (b.height - side) / 2, side, side)
-    return Bitmap.createScaledBitmap(square, 12, 12, true).asImageBitmap()
 }
 
 @Composable
