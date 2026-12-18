@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -178,7 +179,7 @@ fun SonoraApp() {
             var ready by remember { mutableStateOf(!splash) }
             LaunchedEffect(Unit) { withFrameNanos {}; ready = true }
             if (ready) Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
-            AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(550))) {
+            AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(150))) {
                 SonoraSplashScreen { splash = false; Ui.splashDone = true }
             }
         }
@@ -299,6 +300,10 @@ fun MainScaffold() {
     LaunchedEffect(Ui.carRequested) {
         if (Ui.carRequested) { overlay = "car"; Ui.carRequested = false }
     }
+    LaunchedEffect(Ui.controller, Ui.loaded) { if (Ui.loaded) Ui.restoreLast(ctx) }
+    // guarda en qué punto va la canción, por si el sistema cierra la app
+    LaunchedEffect(Ui.isPlaying) { while (Ui.isPlaying) { delay(5000); Ui.savePosition() } }
+    CoverPicker()
     DownloadDialog()
     DeleteDialog()
     AddToPlaylistDialog()
@@ -346,7 +351,7 @@ fun ScreenHost(scr: Scr, nav: Nav) {
         is Scr.SmartD -> SmartScreen(scr.smart, nav)
         is Scr.PlaylistD -> PlaylistScreen(scr.id, nav)
         Scr.Folders -> FoldersScreen(nav)
-        is Scr.FolderD -> SongListScreen(Folder(scr.path, emptyList()).name, Ui.sorted(songs.filter { it.folder == scr.path }), nav)
+        is Scr.FolderD -> SongListScreen(Folder(scr.path, emptyList()).name, remember(songs, scr.path, Ui.sortBy, Ui.ascending) { Ui.sorted(songs.filter { it.folder == scr.path }) }, nav)
         Scr.Albums -> AlbumsScreen(nav)
         Scr.Artists -> ArtistsScreen(nav)
         Scr.Downloaded -> DownloadsScreen(nav)
@@ -365,7 +370,7 @@ fun ScreenHost(scr: Scr, nav: Nav) {
 fun Cover(s: Song?, modifier: Modifier, corner: Dp = 6.dp, label: String? = null, circle: Boolean = false) {
     val ctx = LocalContext.current
     val shape = if (circle) CircleShape else RoundedCornerShape(corner)
-    val bmp by produceState<Bitmap?>(null, s?.albumId) { value = s?.let { Art.load(ctx, it) } }
+    val bmp by produceState(s?.let { Art.peek(it) }, s?.albumId, Art.version) { value = s?.let { Art.load(ctx, it) } }
     val name = label ?: s?.let { it.album.ifBlank { it.title } } ?: "♪"
     BoxWithConstraints(modifier.clip(shape).background(gradFor(name)), contentAlignment = Alignment.Center) {
         val b = bmp
@@ -471,6 +476,8 @@ fun SongMenu(s: Song, nav: Nav, tint: Color) {
             DeviceItems(s) { open = false }
             DropdownMenuItem(text = { Text("Compartir") }, leadingIcon = { Icon(Icons.Rounded.Share, null) },
                 onClick = { open = false; share(ctx, s) })
+            DropdownMenuItem(text = { Text(if (Art.hasArt(s)) "Cambiar carátula" else "Poner carátula") }, leadingIcon = { Icon(Icons.Rounded.Image, null) },
+                onClick = { open = false; Ui.askCover = s })
             if (s.remoteId == null && !s.video) DropdownMenuItem(text = { Text("Ir al álbum") }, leadingIcon = { Icon(Icons.Rounded.Album, null) },
                 onClick = { open = false; nav.open(Scr.AlbumD(s.albumId)) })
         }
@@ -559,11 +566,12 @@ fun SongListScreen(title: String, list: List<Song>, nav: Nav) {
 
 @Composable
 fun AlbumsScreen(nav: Nav) {
-    val albums = remember(Ui.songs) { Library.albums(Ui.songs) }
+    val all = Ui.songs
+    val albums by produceState(emptyList<Album>(), all) { value = withContext(Dispatchers.Default) { Library.albums(all) } }
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle("Álbumes") }
-        items(albums.chunked(2)) { pair ->
+        items(albums.chunked(2), key = { it.first().id }) { pair ->
             Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 pair.forEach { a -> Box(Modifier.weight(1f)) { CardItem(a.cover, a.name, a.artist, null, label = a.name) { nav.open(Scr.AlbumD(a.id)) } } }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -574,11 +582,12 @@ fun AlbumsScreen(nav: Nav) {
 
 @Composable
 fun ArtistsScreen(nav: Nav) {
-    val artists = remember(Ui.songs) { Library.artists(Ui.songs) }
+    val all = Ui.songs
+    val artists by produceState(emptyList<Artist>(), all) { value = withContext(Dispatchers.Default) { Library.artists(all) } }
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
         item { BackRow(nav) }
         item { LargeTitle("Artistas") }
-        items(artists) { a ->
+        items(artists, key = { it.name }) { a ->
             Column {
                 Row(Modifier.fillMaxWidth().clickable { nav.open(Scr.ArtistD(a.name)) }.padding(horizontal = 20.dp).height(72.dp), verticalAlignment = Alignment.CenterVertically) {
                     Cover(a.cover, Modifier.size(56.dp), circle = true, label = a.name)
@@ -634,7 +643,7 @@ fun ArtistScreen(name: String, nav: Nav) {
             item { SectionTitle("Álbumes") }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(albums) { a -> CardItem(a.cover, a.name, if (a.year > 0) "${a.year}" else "", 150.dp, label = a.name) { nav.open(Scr.AlbumD(a.id)) } }
+                    items(albums, key = { it.id }) { a -> CardItem(a.cover, a.name, if (a.year > 0) "${a.year}" else "", 150.dp, label = a.name) { nav.open(Scr.AlbumD(a.id)) } }
                 }
             }
         }
@@ -650,9 +659,34 @@ fun MiniPlayer(onOpen: () -> Unit) {
     val s = Ui.current() ?: return
     val pos by rememberPosition()
     val frac = if (Ui.duration > 0) (pos.toFloat() / Ui.duration).coerceIn(0f, 1f) else 0f
+    val scope = rememberCoroutineScope()
+    val shift = remember { Animatable(0f) }
+    var width by remember { mutableFloatStateOf(1f) }
     Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp).fillMaxWidth().height(62.dp).shadow(8.dp, RoundedCornerShape(14.dp))
-        .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onOpen)) {
-        Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).onSizeChanged { width = it.width.toFloat() }
+        .clickable(onClick = onOpen)
+        // izquierda: siguiente · derecha: anterior. El toque normal sigue abriendo el reproductor
+        .pointerInput(Unit) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    val go = shift.value
+                    scope.launch {
+                        if (kotlin.math.abs(go) > width * .25f) {
+                            val dir = if (go < 0) -1f else 1f
+                            shift.animateTo(dir * width, tween(120))
+                            if (dir < 0) Ui.next() else Ui.previousSong()
+                            shift.snapTo(-dir * width * .5f)
+                        }
+                        shift.animateTo(0f, tween(180))
+                    }
+                },
+                onDragCancel = { scope.launch { shift.animateTo(0f, tween(150)) } }
+            ) { change, dx -> change.consume(); scope.launch { shift.snapTo(shift.value + dx) } }
+        }) {
+        Row(Modifier.fillMaxSize().graphicsLayer {
+            translationX = shift.value
+            alpha = (1f - kotlin.math.abs(shift.value) / width * 1.4f).coerceIn(0f, 1f)
+        }.padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Cover(s, Modifier.size(46.dp), 7.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -711,7 +745,7 @@ fun NowPlaying(onClose: () -> Unit, nav: Nav, overlay: (String) -> Unit) {
     val ctx = LocalContext.current
     val s = Ui.current()
     if (s == null) { LaunchedEffect(Unit) { onClose() }; return }
-    val bmp by produceState<Bitmap?>(null, s.albumId) { value = Art.load(ctx, s) }
+    val bmp by produceState(Art.peek(s, true), s.albumId, Art.version) { value = Art.load(ctx, s, big = true) }
     val base by produceState(Color(0xFF3A3A3C), bmp, s.albumId) {
         val b = bmp
         value = if (b != null) withContext(Dispatchers.Default) { Color(Palette.from(b).generate().getDominantColor(0xFF3A3A3C.toInt())) }

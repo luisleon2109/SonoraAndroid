@@ -38,7 +38,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
 /** Duración de la bienvenida; desde poco antes del final el video es el logo quieto. */
-private const val SPLASH_END_MS = 4800L
+private const val SPLASH_END_MS = 3000L
 
 /** De morado (abajo a la izquierda) a rojo coral (arriba a la derecha), pasando por magenta. */
 private val SplashColors = listOf(Color(0xFF6300F5), Color(0xFFC62376), Color(0xFFFA653A))
@@ -86,14 +86,12 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
     }
     DisposableEffect(player) { onDispose { player.release() } }
 
+    // entra a Inicio en cuanto el video llega a 3 s o termina; el tope evita quedarse si no pudiera reproducirse
     LaunchedEffect(player) {
-        var waited = 0L
-        // el tope de 7 s evita quedarse aquí si el video no pudiera reproducirse
-        while (player.currentPosition < SPLASH_END_MS && waited < 7000 && player.playerError == null) {
-            delay(30)
-            waited += 30
-        }
-        player.pause()
+        val start = android.os.SystemClock.uptimeMillis()
+        while (player.currentPosition < SPLASH_END_MS && player.playbackState != androidx.media3.common.Player.STATE_ENDED &&
+            player.playerError == null && android.os.SystemClock.uptimeMillis() - start < SPLASH_END_MS + 500
+        ) delay(16)
         onFinished()
     }
 

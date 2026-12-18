@@ -22,6 +22,9 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 data class Song(
     val id: Long,
@@ -62,7 +65,7 @@ data class Song(
                     .setTitle(title)
                     .setArtist(artist.ifBlank { null })
                     .setAlbumTitle(album.ifBlank { null })
-                    .setArtworkUri(artUrl?.let { if (it.startsWith("http")) Uri.parse(it) else Uri.fromFile(File(it)) })
+                    .setArtworkUri((Covers.customFile(this)?.absolutePath ?: artUrl)?.let { if (it.startsWith("http")) Uri.parse(it) else Uri.fromFile(File(it)) })
                     .build()
             )
             .build()
@@ -219,35 +222,86 @@ object Library {
     fun matches(s: Song, query: String) = "${s.title} ${s.artist} ${s.album}".contains(query.trim(), ignoreCase = true)
 }
 
-/** Carga las carátulas fuera del hilo de la pantalla. */
+/** Carga las carátulas fuera del hilo de la pantalla, reducidas al tamaño que se necesita. */
 object Art {
-    private val cache = object : LruCache<Long, Bitmap>(48 * 1024) {
+    private const val SMALL = 480
+    private const val BIG = 1080
+    private val cache = object : LruCache<Long, Bitmap>(64 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap) = value.allocationByteCount / 1024
     }
     private val missing: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private val upgraded: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Sube cuando cambia una carátula, para que las pantallas la vuelvan a leer. */
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
 
     fun forgetMissing() = missing.clear()
+    fun isMissing(s: Song) = s.albumId in missing
+    fun hasArt(s: Song) = Covers.has(s) || s.artUrl != null || !isMissing(s)
 
-    suspend fun load(ctx: Context, s: Song): Bitmap? = withContext(Dispatchers.IO) {
-        cache.get(s.albumId)?.let { return@withContext it }
-        if (s.albumId in missing) return@withContext null
+    private fun slot(s: Song, big: Boolean): Long {
+        val base = if (Covers.has(s)) Covers.key(s).hashCode().toLong() or (1L shl 50) else s.albumId
+        return if (big) base xor (1L shl 55) else base
+    }
+
+    /** Lo que ya está en memoria, para pintar sin esperar. */
+    fun peek(s: Song, big: Boolean = false): Bitmap? = cache.get(slot(s, big))
+
+    fun forget(s: Song) {
+        cache.remove(slot(s, false)); cache.remove(slot(s, true))
+        missing.remove(s.albumId)
+        version++
+    }
+
+    fun decode(bytes: ByteArray, short: Int): Bitmap? = shrink(bytes.size, short, { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) })
+    private fun decodeFile(path: String, short: Int): Bitmap? = shrink(0, short, { BitmapFactory.decodeFile(path, it) })
+
+    private fun shrink(@Suppress("UNUSED_PARAMETER") size: Int, short: Int, read: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        read(bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= short) sample *= 2
+        val b = read(BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val side = minOf(b.width, b.height)
+        if (side <= short) return b
+        val f = short.toFloat() / side
+        return Bitmap.createScaledBitmap(b, (b.width * f).roundToInt(), (b.height * f).roundToInt(), true)
+    }
+
+    suspend fun load(ctx: Context, s: Song, big: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
+        val slot = slot(s, big)
+        cache.get(slot)?.let { return@withContext it }
+        if (s.albumId in missing && !Covers.has(s)) return@withContext null
+        val short = if (big) BIG else SMALL
+        val custom = Covers.customFile(s)
         val art = s.artUrl
         val b = try {
-            if (art != null && art.startsWith("http")) {
+            if (custom != null) decodeFile(custom.absolutePath, short)
+            else if (art != null && art.startsWith("http")) {
                 Http.client.newCall(okhttp3.Request.Builder().url(art).build()).execute()
-                    .use { r -> if (r.isSuccessful) BitmapFactory.decodeStream(r.body!!.byteStream()) else null }
+                    .use { r -> if (r.isSuccessful) decode(r.body!!.bytes(), short) else null }
             } else if (art != null) {
-                BitmapFactory.decodeFile(art)
+                var f = decodeFile(art, short)
+                // las descargas antiguas guardaron una miniatura pequeña: se cambia por la de alta resolución
+                if ((f == null || minOf(f.width, f.height) < 400) && s.remoteId != null && upgraded.add(s.remoteId)) {
+                    Covers.fetchBest(null, s.remoteId)?.let { bytes ->
+                        try { File(art).writeBytes(bytes) } catch (_: Exception) {}
+                        f = decode(bytes, short)
+                    }
+                }
+                f
             } else if (s.remoteId != null) {
                 null
             } else if (Build.VERSION.SDK_INT >= 29) {
-                ctx.contentResolver.loadThumbnail(s.uri, Size(600, 600), null)
+                ctx.contentResolver.loadThumbnail(s.uri, Size(short, short), null)
             } else {
                 val u = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), s.albumId)
                 ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) }
             }
         } catch (_: Exception) { null }
-        if (b != null) cache.put(s.albumId, b) else if (s.remoteId == null) missing.add(s.albumId) // sin internet se reintenta luego
+        if (b != null) cache.put(slot, b) else if (s.remoteId == null) missing.add(s.albumId) // sin internet se reintenta luego
         b
     }
 }

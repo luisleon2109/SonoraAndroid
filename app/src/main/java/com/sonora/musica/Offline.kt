@@ -361,12 +361,9 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             part.copyTo(saved, overwrite = true)
 
             val thumb = File(dir, "$key-$ext.jpg")
-            inputData.getString("thumb")?.let { url ->
-                try {
-                    Http.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
-                        if (r.isSuccessful) thumb.writeBytes(r.body!!.bytes())
-                    }
-                } catch (_: IOException) {}
+            // siempre la portada de mayor resolución disponible
+            Covers.fetchBest(inputData.getString("thumb"), videoId)?.let { bytes ->
+                try { thumb.writeBytes(bytes) } catch (_: IOException) {}
             }
             Downloads.add(ctx, Download(
                 videoId = videoId, title = title, artist = artist,

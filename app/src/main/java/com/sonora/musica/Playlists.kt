@@ -161,7 +161,7 @@ fun PlaylistsScreen(nav: Nav) {
                 Column(Modifier.padding(horizontal = 20.dp)) { Pill("Importar listas", Icons.Rounded.Download, Modifier.fillMaxWidth()) { nav.open(Scr.Import) } }
             }
             item { SectionTitle("Listas inteligentes") }
-            items(Smart.entries) { smart ->
+            items(Smart.entries, key = { it.name }) { smart ->
                 ListRow({ nav.open(Scr.SmartD(smart)) }, smart.title, "${smart.songs().size} canciones") {
                     Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)).background(AccentGradient), contentAlignment = Alignment.Center) {
                         Icon(smart.icon, null, tint = Color.White)

@@ -176,7 +176,8 @@ fun DownloadDialog() {
 fun DownloadsScreen(nav: Nav) {
     val ctx = LocalContext.current
     val jobs = Ui.jobs
-    val list = Ui.sorted(Ui.songs.filter { it.downloaded || it.folder.startsWith("Music/Sonora") || it.folder.startsWith("Movies/Sonora") })
+    val all = Ui.songs
+    val list = remember(all, Ui.sortBy, Ui.ascending) { Ui.sorted(all.filter { it.downloaded || it.folder.startsWith("Music/Sonora") || it.folder.startsWith("Movies/Sonora") }) }
     val videoPermission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_VIDEO else null
     var canSeeVideos by remember {
         mutableStateOf(videoPermission == null || ctx.checkSelfPermission(videoPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED)

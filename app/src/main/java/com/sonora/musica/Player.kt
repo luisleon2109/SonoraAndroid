@@ -120,6 +120,7 @@ fun ToolsSheet(nav: Nav, open: (String) -> Unit, overlay: (String) -> Unit, clos
             if (local != null && local.downloaded && local.mediaId == 0L) ToolRow(Icons.Rounded.SaveAlt, "Guardar en el dispositivo") { close(); saveToDevice(ctx, local) }
             if (local != null) ToolRow(Icons.Rounded.Delete, "Eliminar del teléfono") { close(); Ui.askDelete = local }
             ToolRow(Icons.Rounded.Share, "Compartir") { share(ctx, s); close() }
+            ToolRow(Icons.Rounded.Image, if (Art.hasArt(s)) "Cambiar carátula" else "Poner carátula") { close(); Ui.askCover = s }
         }
         Group {
             ToolRow(Icons.Rounded.GraphicEq, "Ecualizador") { open("eq") }

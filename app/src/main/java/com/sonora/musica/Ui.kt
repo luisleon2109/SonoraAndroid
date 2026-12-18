@@ -1,6 +1,7 @@
 package com.sonora.musica
 
 import android.content.Context
+import android.net.Uri
 import androidx.media3.common.text.CueGroup
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,8 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import kotlin.random.Random
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Una canción en la cola. key no cambia al reordenar. */
 data class QueueEntry(val index: Int, val id: Long, val key: String)
@@ -53,6 +56,7 @@ object Ui {
             (device.filterNot { it.id in own } + downloads).sortedBy { it.title.lowercase() }
         }
     }
+    private val byId: Map<Long, Song> by derivedStateOf { songs.associateBy { it.id } }
     /** Resultados online que están en la cola. */
     private val extras = mutableStateMapOf<Long, Song>()
 
@@ -102,6 +106,7 @@ object Ui {
     var askDownload by mutableStateOf<Song?>(null)
     var askPlaylist by mutableStateOf<Song?>(null)
     var askDelete by mutableStateOf<Song?>(null)
+    var askCover by mutableStateOf<Song?>(null)
     var theme by mutableStateOf("system")
         private set
     var sortBy by mutableStateOf(SortBy.ADDED)
@@ -110,7 +115,11 @@ object Ui {
         private set
 
     private val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) = sync()
+        override fun onEvents(player: Player, events: Player.Events) {
+            sync()
+            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) saveQueue()
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) savePosition()
+        }
         override fun onCues(cueGroup: CueGroup) {
             subtitle = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
         }
@@ -124,6 +133,7 @@ object Ui {
     }
 
     fun detach() {
+        savePosition()
         videoTrack(false) // en segundo plano solo se necesita el sonido
         controller?.removeListener(listener)
         controller = null
@@ -170,7 +180,7 @@ object Ui {
         val c = controller ?: return
         isPlaying = c.isPlaying
         currentId = c.currentMediaItem?.mediaId?.toLongOrNull()
-        duration = c.duration.coerceAtLeast(0)
+        duration = c.duration.takeIf { it > 0 } ?: current()?.duration ?: 0L
         repeat = c.repeatMode
         speed = c.playbackParameters.speed
         pitch = c.playbackParameters.pitch
@@ -198,7 +208,7 @@ object Ui {
     }
 
     fun current(): Song? = currentId?.let { song(it) }
-    fun song(id: Long): Song? = songs.firstOrNull { it.id == id } ?: extras[id]
+    fun song(id: Long): Song? = byId[id] ?: extras[id]
 
     private fun remember(list: List<Song>) = list.forEach { if (it.online) extras[it.id] = it }
 
@@ -298,6 +308,9 @@ object Ui {
     }
 
     fun next() { controller?.seekToNext(); recover() }
+
+    /** Gesto del mini reproductor: siempre la canción anterior, no el inicio de la actual. */
+    fun previousSong() { controller?.seekToPreviousMediaItem(); recover() }
     fun prev() { controller?.seekToPrevious(); recover() }
 
     /** Después de un error el reproductor queda detenido hasta prepararlo otra vez. */
@@ -358,6 +371,87 @@ object Ui {
             }
         }
         if (add && s.online && Config.downloadOnFavorite.value) Downloads.start(app, s, false)
+    }
+
+    /* ---- recordar lo último que sonaba ---- */
+
+    private var restored = false
+
+    /** Guarda la cola alrededor de la canción actual. */
+    fun saveQueue() {
+        val c = controller ?: return
+        val ctx = Core.context ?: return
+        val n = c.mediaItemCount
+        if (n == 0 || !restored) return
+        val cur = c.currentMediaItemIndex
+        val arr = JSONArray()
+        var curId = 0L
+        for (i in maxOf(0, cur - 20) until minOf(n, cur + 200)) {
+            val m = c.getMediaItemAt(i)
+            val id = m.mediaId.toLongOrNull() ?: continue
+            val s = song(id) ?: continue
+            if (i == cur) curId = id
+            arr.put(JSONObject().put("id", s.id).put("t", s.title).put("a", s.artist).put("d", s.duration)
+                .put("r", s.remoteId ?: JSONObject.NULL).put("u", s.artUrl ?: JSONObject.NULL).put("o", m.order))
+        }
+        Prefs.p(ctx).edit().putString("q_json", arr.toString()).putLong("q_cur", curId).putLong("q_pos", c.currentPosition.coerceAtLeast(0)).apply()
+    }
+
+    fun savePosition() {
+        val c = controller ?: return
+        val ctx = Core.context ?: return
+        if (c.mediaItemCount == 0 || !restored) return
+        Prefs.p(ctx).edit().putLong("q_pos", c.currentPosition.coerceAtLeast(0)).apply()
+    }
+
+    /** Al abrir la app sin música en la cola, deja la última canción lista en pausa. */
+    fun restoreLast(ctx: Context) {
+        val c = controller ?: return
+        if (restored) return
+        restored = true
+        if (c.mediaItemCount > 0) return
+        val p = Prefs.p(ctx)
+        val json = p.getString("q_json", null) ?: return
+        try {
+            val arr = JSONArray(json)
+            val items = ArrayList<MediaItem>()
+            val songsInQueue = ArrayList<Song>()
+            var index = 0
+            val curId = p.getLong("q_cur", 0L)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val ref = SongRef(o.getLong("id"), o.getString("t"), o.getString("a"), o.getLong("d"),
+                    o.optString("r").takeIf { it.isNotEmpty() && it != "null" }, o.optString("u").takeIf { it.isNotEmpty() && it != "null" })
+                val s = ref.resolve(songs) ?: continue
+                if (o.getLong("id") == curId) index = items.size
+                songsInQueue += s
+                items += s.item(false).withOrder(o.optDouble("o", i.toDouble()))
+            }
+            if (items.isEmpty()) return
+            remember(songsInQueue)
+            val pos = if (curId != 0L) p.getLong("q_pos", 0L) else 0L
+            c.shuffleModeEnabled = false
+            c.setMediaItems(items, index, pos)
+            c.playWhenReady = false
+            if (!songsInQueue[index].online) c.prepare()
+        } catch (_: Exception) {}
+    }
+
+    /** Una carátula nueva: cambia la imagen de la notificación y de la cola sin cortar la música. */
+    fun coverChanged(s: Song) {
+        Art.forget(s)
+        val c = controller ?: return
+        val art = Covers.customFile(s)?.let { Uri.fromFile(it) } ?: return
+        for (i in 0 until c.mediaItemCount) {
+            val m = c.getMediaItemAt(i)
+            if (m.mediaId != s.id.toString()) continue
+            val fresh = m.buildUpon().setMediaMetadata(m.mediaMetadata.buildUpon().setArtworkUri(art).build()).build()
+            if (i == c.currentMediaItemIndex) {
+                val pos = c.currentPosition
+                c.replaceMediaItem(i, fresh)
+                c.seekTo(i, pos)
+            } else c.replaceMediaItem(i, fresh)
+        }
     }
 
     private val io by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }

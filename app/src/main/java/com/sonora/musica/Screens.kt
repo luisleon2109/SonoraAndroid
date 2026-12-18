@@ -74,8 +74,9 @@ fun Avatar(source: String, name: String, size: androidx.compose.ui.unit.Dp) {
 fun HomeScreen(nav: Nav) {
     val songs = Ui.songs
     val recent = remember(songs) { songs.sortedByDescending { it.added }.take(15) }
-    val artists = remember(songs) { Library.artists(songs).take(15) }
-    val albums = remember(songs) { Library.albums(songs).shuffled().take(15) }
+    // agrupar una biblioteca grande es trabajo pesado: se hace fuera del hilo de la pantalla
+    val artists by produceState(emptyList<Artist>(), songs) { value = withContext(Dispatchers.Default) { Library.artists(songs).take(15) } }
+    val albums by produceState(emptyList<Album>(), songs) { value = withContext(Dispatchers.Default) { Library.albums(songs).shuffled().take(15) } }
     val pick = remember(songs) { songs.randomOrNull() }
     val downloaded = remember(Ui.downloads) { Ui.downloads.sortedByDescending { it.added }.take(15) }
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = listPadding()) {
@@ -111,7 +112,7 @@ fun HomeScreen(nav: Nav) {
             item { SectionTitle("Artistas") { nav.open(Scr.Artists) } }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(artists) { a -> CardItem(a.cover, a.name, "", 120.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
+                    items(artists, key = { it.name }) { a -> CardItem(a.cover, a.name, "", 120.dp, circle = true, label = a.name) { nav.open(Scr.ArtistD(a.name)) } }
                 }
             }
         }
@@ -119,7 +120,7 @@ fun HomeScreen(nav: Nav) {
             item { SectionTitle("Álbumes") { nav.open(Scr.Albums) } }
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(albums) { a -> CardItem(a.cover, a.name, a.artist, 150.dp, label = a.name) { nav.open(Scr.AlbumD(a.id)) } }
+                    items(albums, key = { it.id }) { a -> CardItem(a.cover, a.name, a.artist, 150.dp, label = a.name) { nav.open(Scr.AlbumD(a.id)) } }
                 }
             }
         }
@@ -146,7 +147,7 @@ fun HomeScreen(nav: Nav) {
 @Composable
 private fun SongCarousel(list: List<Song>) {
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        itemsIndexed(list) { i, s -> CardItem(s, s.title, s.artist, 150.dp) { Ui.play(list, i) } }
+        itemsIndexed(list, key = { _, s -> s.id }) { i, s -> CardItem(s, s.title, s.artist, 150.dp) { Ui.play(list, i) } }
     }
 }
 
