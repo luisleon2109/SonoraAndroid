@@ -1,67 +1,48 @@
 package com.sonora.musica
 
 import android.app.Activity
-import android.view.LayoutInflater
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
-/** Duración de la bienvenida; desde poco antes del final el video es el logo quieto. */
-private const val SPLASH_END_MS = 3000L
+/** Duración total de la animación antes de pasar a Inicio. */
+private const val SPLASH_END_MS = 1800L
 
-/** De morado (abajo a la izquierda) a rojo coral (arriba a la derecha), pasando por magenta. */
+/** Igual que `splash_window`: de morado (abajo a la izquierda) a coral (arriba a la derecha), pasando por magenta. */
 private val SplashColors = listOf(Color(0xFF6300F5), Color(0xFFC62376), Color(0xFFFA653A))
 
-/** Colores del fondo del propio video, de izquierda a derecha (medidos en sus fotogramas). */
-private val VideoColors = listOf(Color(0xFF6B19A3), Color(0xFF912383), Color(0xFFBC2668), Color(0xFFD53F58), Color(0xFFE75D4F))
-
-private fun ContentDrawScope.drawVideoBand() {
-    val half = size.width * 9f / 16f * 1.7f
-    val top = size.height / 2 - half
-    val layer = Paint()
-    drawIntoCanvas { it.saveLayer(Rect(0f, top, size.width, top + half * 2), layer) }
-    drawRect(Brush.horizontalGradient(VideoColors), Offset(0f, top), Size(size.width, half * 2))
-    drawRect(
-        Brush.verticalGradient(0f to Color.Transparent, .3f to Color.Black, .7f to Color.Black, 1f to Color.Transparent, startY = top, endY = top + half * 2),
-        Offset(0f, top), Size(size.width, half * 2), blendMode = BlendMode.DstIn
-    )
-    drawIntoCanvas { it.restore() }
-}
+/** Barras del ecualizador/ondas: altura relativa de cada una. */
+private val WaveHeights = floatArrayOf(.45f, .8f, 1f, .65f, .9f, .5f)
 
 @Composable
 fun SonoraSplashScreen(onFinished: () -> Unit) {
-    val ctx = LocalContext.current
     val view = LocalView.current
 
     // pantalla completa: sin barras del sistema mientras dura
@@ -73,75 +54,63 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
         onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
-    // completamente muda: sin audio, sin pedir el foco y sin tocar la música de otras apps
-    val player = remember {
-        ExoPlayer.Builder(ctx).build().apply {
-            volume = 0f
-            setAudioAttributes(AudioAttributes.DEFAULT, false)
-            trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
-            setMediaItem(MediaItem.fromUri("android.resource://${ctx.packageName}/${R.raw.splash_sonora}"))
-            prepare()
-            play()
-        }
-    }
-    DisposableEffect(player) { onDispose { player.release() } }
+    val scale = remember { Animatable(.85f) }
+    val alpha = remember { Animatable(0f) }
+    val textAlpha = remember { Animatable(0f) }
+    val bars = remember { Animatable(0f) }      // 0..1: las barras crecen
+    val breathe = remember { Animatable(1f) }   // respiración final
 
-    // el video se muestra recién cuando pinta su primer cuadro; antes se ve el primer fotograma estático
-    var firstFrame by remember { mutableStateOf(false) }
-    DisposableEffect(player) {
-        val l = object : androidx.media3.common.Player.Listener {
-            override fun onRenderedFirstFrame() { firstFrame = true }
+    LaunchedEffect(Unit) {
+        coroutineScope {
+            launch2 { alpha.animateTo(1f, tween(450, easing = FastOutSlowInEasing)) }
+            launch2 { scale.animateTo(1f, spring(dampingRatio = .55f, stiffness = Spring.StiffnessLow)) }
+            launch2 { bars.animateTo(1f, tween(800, delayMillis = 100, easing = FastOutSlowInEasing)) }
+            launch2 { textAlpha.animateTo(1f, tween(500, delayMillis = 450, easing = FastOutSlowInEasing)) }
+            launch2 {
+                delay(900)
+                breathe.animateTo(1.05f, tween(400, easing = FastOutSlowInEasing))
+                breathe.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
+            }
+            delay(SPLASH_END_MS)
         }
-        player.addListener(l)
-        onDispose { player.removeListener(l) }
-    }
-
-    // entra a Inicio en cuanto el video llega a 3 s o termina; el tope evita quedarse si no pudiera reproducirse
-    LaunchedEffect(player) {
-        val start = android.os.SystemClock.uptimeMillis()
-        while (player.currentPosition < SPLASH_END_MS && player.playbackState != androidx.media3.common.Player.STATE_ENDED &&
-            player.playerError == null && android.os.SystemClock.uptimeMillis() - start < SPLASH_END_MS + 500
-        ) delay(16)
         onFinished()
     }
 
     Box(
         Modifier.fillMaxSize()
             .drawBehind {
-                drawRect(Brush.linearGradient(SplashColors, start = Offset(0f, size.height / 2 + size.width * .3f), end = Offset(size.width, size.height / 2 - size.width * .3f)))
-            }
-            // alrededor del video el fondo toma sus mismos colores, para que no se note dónde empieza
-            .drawWithContent {
-                drawVideoBand()
-                drawContent()
+                drawRect(Brush.linearGradient(SplashColors, start = Offset(0f, size.height), end = Offset(size.width, 0f)))
             }
             .clickable(interactionSource = null, indication = null) {},
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                // los bordes de arriba y abajo se desvanecen en el degradado
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        Brush.verticalGradient(0f to Color.Transparent, .28f to Color.Black, .72f to Color.Black, 1f to Color.Transparent),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
+        Column(
+            Modifier.graphicsLayer {
+                val s = scale.value * breathe.value
+                scaleX = s; scaleY = s; this.alpha = alpha.value
+            },
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // el primer fotograma se ve de inmediato, mientras el video se prepara
-            Image(painterResource(R.drawable.splash_frame), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            AndroidView(
-                factory = { context ->
-                    (LayoutInflater.from(context).inflate(R.layout.splash_player, null) as PlayerView).apply {
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        this.player = player
-                    }
-                },
-                onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (firstFrame) 1f else 0f }
+            Canvas(Modifier.size(width = 120.dp, height = 84.dp)) {
+                val n = WaveHeights.size
+                val w = size.width / (n * 2 - 1)
+                for (i in 0 until n) {
+                    // cada barra arranca un poco después que la anterior
+                    val p = ((bars.value * (n + 2) - i) / 3f).coerceIn(0f, 1f)
+                    val h = size.height * WaveHeights[i] * p
+                    val x = i * 2 * w + w / 2
+                    drawLine(Color.White, Offset(x, (size.height - h) / 2), Offset(x, (size.height + h) / 2), strokeWidth = w, cap = StrokeCap.Round)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "sonora",
+                color = Color.White,
+                style = TextStyle(fontSize = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp),
+                modifier = Modifier.graphicsLayer { this.alpha = textAlpha.value }
             )
         }
     }
 }
+
+private fun kotlinx.coroutines.CoroutineScope.launch2(block: suspend () -> Unit) = async { block() }

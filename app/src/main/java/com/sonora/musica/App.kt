@@ -181,7 +181,7 @@ fun SonoraApp() {
             var ready by remember { mutableStateOf(!splash) }
             LaunchedEffect(Unit) { withFrameNanos {}; ready = true }
             if (ready) Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) { Gate() }
-            AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(150))) {
+            AnimatedVisibility(splash, enter = EnterTransition.None, exit = fadeOut(tween(250))) {
                 SonoraSplashScreen { splash = false; Ui.splashDone = true }
             }
         }
