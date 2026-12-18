@@ -96,7 +96,7 @@ fun HomeScreen(nav: Nav) {
         else if (songs.isEmpty()) item { EmptyBox("No encontré canciones", "Busca en YouTube y descarga música, o guarda archivos MP3, M4A o FLAC en tu teléfono.") }
         if (pick != null) item {
             Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(16.dp)).clickable { Ui.playShuffled(songs) }) {
-                Cover(pick, Modifier.fillMaxSize(), 0.dp)
+                Cover(pick, Modifier.fillMaxSize(), 0.dp, smart = false)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f)), startY = 120f)))
                 Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
                     Text("Mezcla aleatoria", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
