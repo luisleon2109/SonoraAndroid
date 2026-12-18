@@ -173,7 +173,13 @@ fun SettingsScreen(nav: Nav) {
                 val options = (listOf("") + connected + Config.carDevice.value).distinct()
                 Choice("Coche (Bluetooth)", options.map { it to it.ifEmpty { "Desactivado" } }, Config.carDevice.value,
                     "Con el coche conectado, elígelo aquí. La próxima vez se abre el modo coche y sigue la música, si Sonora está activa.") { Config.carDevice.value = it }
-                Choice("Fundido entre canciones", listOf(0 to "Desactivado", 3 to "3s", 5 to "5s", 8 to "8s"), Config.fade.value) { Config.fade.value = it }
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Text("Crossfade", Modifier.weight(1f), fontSize = 16.sp)
+                    Text(if (Config.fade.value == 0) "Desactivado" else "${Config.fade.value} s", color = Accent, fontWeight = FontWeight.SemiBold)
+                }
+                Text("La canción que termina baja mientras entra la siguiente", fontSize = 13.sp, color = mu())
+                Slider(Config.fade.value.toFloat(), { Config.fade.value = it.toInt() }, valueRange = 0f..12f, steps = 11,
+                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent))
                 Switched("Normalización de volumen", Config.normalize.value, "Android 9 o superior") { Config.normalize.value = it }
                 Switched("Preset de EQ por género", Config.eqByGenre.value, "Usa el género del archivo (Android 11 o superior)") { Config.eqByGenre.value = it }
                 Switched("Omitir silencios", Config.skipSilence.value) { Config.skipSilence.value = it }

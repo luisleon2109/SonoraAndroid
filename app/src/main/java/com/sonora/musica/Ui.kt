@@ -107,6 +107,8 @@ object Ui {
     var askPlaylist by mutableStateOf<Song?>(null)
     var askDelete by mutableStateOf<Song?>(null)
     var askCover by mutableStateOf<Song?>(null)
+    /** Canción pedida desde un widget. */
+    var pendingPlay by mutableStateOf<SongRef?>(null)
     var theme by mutableStateOf("system")
         private set
     var sortBy by mutableStateOf(SortBy.ADDED)

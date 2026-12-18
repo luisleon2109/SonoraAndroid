@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -69,13 +70,13 @@ fun presetFor(genre: String, presets: List<String>): Int {
 
 private val MediaItem.sonoraKind get() = localConfiguration?.uri?.takeIf { it.scheme == "sonora" }?.getQueryParameter("k")
 
-class PlayerFeatures(private val context: Context, private val player: ExoPlayer) : Player.Listener {
+class PlayerFeatures(private val context: Context, private val player: ExoPlayer, createPlayer: () -> ExoPlayer) : Player.Listener {
+    private val crossfade = Crossfader(player, createPlayer)
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var listened = 0L
     private var counted = false
     private var lastTick = SystemClock.elapsedRealtime()
-    private var fading = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -83,7 +84,7 @@ class PlayerFeatures(private val context: Context, private val player: ExoPlayer
             if (player.isPlaying) listened += now - lastTick
             lastTick = now
             count()
-            fade()
+            crossfade.check()
             video()
             handler.postDelayed(this, 200)
         }
@@ -116,6 +117,7 @@ class PlayerFeatures(private val context: Context, private val player: ExoPlayer
     fun release() {
         handler.removeCallbacks(tick)
         scope.cancel()
+        crossfade.cancel()
         Prefs.p(context).unregisterOnSharedPreferenceChangeListener(onSetting)
         try { context.unregisterReceiver(screenOff) } catch (_: Exception) {}
         Loudness.release()
@@ -149,21 +151,6 @@ class PlayerFeatures(private val context: Context, private val player: ExoPlayer
         }
     }
 
-    /** Fundido de salida al terminar y de entrada al empezar (no mezcla dos canciones a la vez). */
-    private fun fade() {
-        val length = Config.fade.value * 1000L
-        val sleeping = Sleep.endAt > 0 && Sleep.remainingMs() < 15_000 // el temporizador manda
-        if (sleeping) return
-        val duration = player.duration
-        if (length == 0L || duration <= length * 2) {
-            if (fading) { player.volume = 1f; fading = false }
-            return
-        }
-        val position = player.currentPosition
-        player.volume = (minOf(position, duration - position) / length.toFloat()).coerceIn(0.05f, 1f)
-        fading = true
-    }
-
     private fun video() {
         val video = isVideo()
         // sin reproducción automática, cada video se detiene al terminar
@@ -178,7 +165,12 @@ class PlayerFeatures(private val context: Context, private val player: ExoPlayer
         }
     }
 
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (!playWhenReady) crossfade.cancel() }
+
+    override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) = crossfade.discontinuity(reason)
+
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        crossfade.transition(reason)
         listened = 0
         counted = false
         if (mediaItem == null) return
@@ -203,5 +195,98 @@ class PlayerFeatures(private val context: Context, private val player: ExoPlayer
             val index = presetFor(genre, (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) })
             if (index >= 0) { Eq.setOn(context, true); Eq.usePreset(context, index) }
         }
+    }
+}
+
+/**
+ * Fundido cruzado real: unos segundos antes del final arranca la siguiente canción en un segundo
+ * reproductor mientras la actual baja y la nueva sube. Al llegar al final, el principal continúa
+ * desde ese mismo punto. Cualquier cambio manual (siguiente, anterior, pausa, saltar) lo cancela al instante.
+ */
+class Crossfader(private val player: ExoPlayer, private val create: () -> ExoPlayer) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var incoming: ExoPlayer? = null
+    private var target = C.INDEX_UNSET
+    private var length = 1L
+    private var handingOff = false
+    private var handoffAt = 0L
+
+    private val step = object : Runnable {
+        override fun run() {
+            val inc = incoming ?: return
+            if (handingOff) {
+                val ready = player.playbackState == Player.STATE_READY && player.isPlaying && player.currentMediaItemIndex == target
+                if (ready || SystemClock.elapsedRealtime() - handoffAt > 3000) finish() else handler.postDelayed(this, 30)
+                return
+            }
+            val remaining = player.duration - player.currentPosition
+            if (player.duration <= 0 || !player.playWhenReady) { cancel(); return }
+            val f = (1f - remaining / length.toFloat()).coerceIn(0f, 1f)
+            player.volume = kotlin.math.cos(f * Math.PI.toFloat() / 2)
+            inc.volume = kotlin.math.sin(f * Math.PI.toFloat() / 2)
+            if (remaining <= 250 || player.currentMediaItemIndex == target) handoff(inc) else handler.postDelayed(this, 30)
+        }
+    }
+
+    fun check() {
+        if (incoming != null) return
+        val x = Config.fade.value * 1000L
+        if (x <= 0 || !player.isPlaying || player.pauseAtEndOfMediaItems || player.repeatMode == Player.REPEAT_MODE_ONE) return
+        if (Sleep.endOfSong || (Sleep.endAt > 0 && Sleep.remainingMs() < 15_000)) return
+        val item = player.currentMediaItem ?: return
+        if (item.localConfiguration?.uri?.getQueryParameter("k") == "video" || player.videoSize.width > 0) return
+        val duration = player.duration
+        if (duration <= 0 || duration < x * 3) return
+        val remaining = duration - player.currentPosition
+        if (remaining > x || remaining < 800) return
+        val next = player.nextMediaItemIndex
+        if (next == C.INDEX_UNSET || next == player.currentMediaItemIndex) return
+        val inc = create()
+        inc.volume = 0f
+        inc.setMediaItem(player.getMediaItemAt(next))
+        inc.prepare()
+        inc.playWhenReady = true
+        incoming = inc
+        target = next
+        length = x
+        handingOff = false
+        handler.post(step)
+    }
+
+    /** La principal continúa la siguiente canción desde donde ya iba la que entró. */
+    private fun handoff(inc: ExoPlayer) {
+        handingOff = true
+        handoffAt = SystemClock.elapsedRealtime()
+        inc.volume = 1f
+        player.volume = 0f
+        player.seekTo(target, inc.currentPosition)
+        handler.postDelayed(step, 30)
+    }
+
+    private fun finish() {
+        player.volume = 1f
+        release()
+    }
+
+    /** Aborta el fundido: queda solo el reproductor principal, a volumen normal. */
+    fun cancel() {
+        if (incoming == null) return
+        release()
+        player.volume = 1f
+    }
+
+    private fun release() {
+        handler.removeCallbacks(step)
+        incoming?.release()
+        incoming = null
+        handingOff = false
+    }
+
+    fun discontinuity(reason: Int) {
+        if (incoming != null && !handingOff && (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SKIP)) cancel()
+    }
+
+    fun transition(reason: Int) {
+        if (incoming != null && !handingOff) cancel()
     }
 }

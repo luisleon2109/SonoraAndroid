@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_compact_desc">Carátula, título y Play/Pausa</string>
+    <string name="widget_medium_desc">Ahora suena con barra de progreso y controles</string>
+    <string name="widget_large_desc">Ahora suena y tus últimas canciones</string>
+</resources>

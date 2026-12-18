@@ -357,7 +357,26 @@ fun Karaoke(close: () -> Unit) {
                 Text(plain, color = Color.White, fontSize = 20.sp, lineHeight = 30.sp)
             } else Text(status, color = Color.White.copy(alpha = .7f), textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center))
         }
+        VocalControl()
         Transport()
+    }
+}
+
+/** Voz del artista: 100 % original, 0 % casi solo instrumental. Al salir del karaoke vuelve al sonido original. */
+@Composable
+private fun VocalControl() {
+    var level by remember { mutableFloatStateOf(Vocal.level) }
+    var before by remember { mutableFloatStateOf(1f) }
+    DisposableEffect(Unit) { onDispose { Vocal.level = 1f } }
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = {
+            if (level > 0.05f) { before = level; level = 0f } else level = before.coerceAtLeast(0.5f)
+            Vocal.level = level
+        }) { Icon(if (level > 0.05f) Icons.Rounded.Mic else Icons.Rounded.MicOff, "Voz del artista", tint = if (level > 0.05f) Color.White else Accent) }
+        Text("Voz", color = Color.White.copy(alpha = .8f), fontSize = 14.sp)
+        Slider(level, { level = it; Vocal.level = it }, Modifier.weight(1f).padding(horizontal = 8.dp), valueRange = 0f..1f,
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Accent, inactiveTrackColor = Color.White.copy(alpha = .25f)))
+        Text("${(level * 100).roundToInt()}%", color = Color.White.copy(alpha = .8f), fontSize = 14.sp, modifier = Modifier.width(42.dp), textAlign = TextAlign.End)
     }
 }
 

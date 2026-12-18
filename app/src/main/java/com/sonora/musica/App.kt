@@ -303,6 +303,12 @@ fun MainScaffold() {
         if (Ui.carRequested) { overlay = "car"; Ui.carRequested = false }
     }
     LaunchedEffect(Ui.controller, Ui.loaded) { if (Ui.loaded) Ui.restoreLast(ctx) }
+    LaunchedEffect(Ui.pendingPlay, Ui.controller, Ui.loaded) {
+        val ref = Ui.pendingPlay ?: return@LaunchedEffect
+        if (!Ui.loaded || Ui.controller == null) return@LaunchedEffect
+        Ui.pendingPlay = null
+        ref.resolve(Ui.songs)?.let { if (it.online) Radio.start(it) else Ui.play(listOf(it)) }
+    }
     // guarda en qué punto va la canción, por si el sistema cierra la app
     LaunchedEffect(Ui.isPlaying) { while (Ui.isPlaying) { delay(5000); Ui.savePosition() } }
     CoverPicker()

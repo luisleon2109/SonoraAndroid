@@ -1,6 +1,10 @@
 package com.sonora.musica
 
 import android.app.PendingIntent
+import android.content.Context
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import android.content.ContentUris
 import android.content.Intent
 import android.net.Uri
@@ -83,20 +87,25 @@ class PlaybackService : MediaSessionService() {
                 spec.buildUpon().setUri(Uri.parse(media.url)).setHttpRequestHeaders(mapOf("User-Agent" to media.userAgent)).build()
             }
         }
-        val player = ExoPlayer.Builder(this)
+        // el reductor de voz va dentro de la salida de audio, para canciones en línea y descargadas
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(VocalReducer()))
+                    .build()
+        }
+        val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        fun build(main: Boolean) = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(SonoraSources(DefaultMediaSourceFactory(this).setDataSourceFactory(data)))
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true // pausa si entra una llamada u otra app usa el audio
-            )
-            .setHandleAudioBecomingNoisy(Prefs.pauseOnUnplug(this)) // pausa al quitar audífonos
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setAudioAttributes(attrs, main) // solo el principal pide el foco: pausa si entra una llamada u otra app usa el audio
+            .setHandleAudioBecomingNoisy(main && Prefs.pauseOnUnplug(this)) // pausa al quitar audífonos
+            .setWakeMode(if (main) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
             .build()
+        val player = build(true)
 
-        features = PlayerFeatures(this, player)
+        features = PlayerFeatures(this, player) { build(false) }
         player.addListener(object : Player.Listener {
             private var retries = 0
             private var skipped = 0
@@ -136,7 +145,21 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 Eq.attach(this@PlaybackService, audioSessionId)
             }
+
+            // los widgets siguen a la canción, al Play/Pausa y a la carátula
+            override fun onEvents(p: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) Widgets.update(this@PlaybackService)
+            }
         })
+        // la barra de progreso avanza cada pocos segundos mientras suena
+        val widgetTick = object : Runnable {
+            override fun run() {
+                if (player.isPlaying) Widgets.update(this@PlaybackService)
+                Handler(Looper.getMainLooper()).postDelayed(this, 10_000)
+            }
+        }
+        Handler(Looper.getMainLooper()).postDelayed(widgetTick, 10_000)
 
         // Reproducción continua: por defecto toda la lista se repite.
         val prefs = Prefs.p(this)
@@ -199,6 +222,7 @@ class PlaybackService : MediaSessionService() {
         }
         session = null
         Core.player = null
+        Widgets.update(this)
         super.onDestroy()
     }
 }

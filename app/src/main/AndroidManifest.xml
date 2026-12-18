@@ -69,6 +69,21 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Widgets de la pantalla de inicio -->
+        <receiver android:name=".CompactWidget" android:exported="true" android:label="Sonora · Compacto">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_compact_info" />
+        </receiver>
+        <receiver android:name=".MediumWidget" android:exported="true" android:label="Sonora · Ahora suena">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_medium_info" />
+        </receiver>
+        <receiver android:name=".LargeWidget" android:exported="true" android:label="Sonora · Recientes">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_large_info" />
+        </receiver>
+        <receiver android:name=".WidgetAction" android:exported="false" />
+
         <service
             android:name=".PlaybackService"
             android:exported="true"

@@ -18,7 +18,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Core.context = applicationContext
         Ui.load(this)
+        playFromWidget(intent)
         setContent { SonoraApp() }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        playFromWidget(intent)
+    }
+
+    /** Un acceso rápido del widget grande: se reproduce en cuanto la biblioteca esté lista. */
+    private fun playFromWidget(i: android.content.Intent?) {
+        if (i == null) return
+        val id = i.getLongExtra("play_id", 0L)
+        if (id == 0L) return
+        Ui.pendingPlay = SongRef(id, i.getStringExtra("play_title").orEmpty(), i.getStringExtra("play_artist").orEmpty(),
+            i.getLongExtra("play_dur", 0L), i.getStringExtra("play_remote"), i.getStringExtra("play_art"))
+        i.removeExtra("play_id")
     }
 
     override fun onStart() {
