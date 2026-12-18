@@ -86,6 +86,16 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
     }
     DisposableEffect(player) { onDispose { player.release() } }
 
+    // el video se muestra recién cuando pinta su primer cuadro; antes se ve el primer fotograma estático
+    var firstFrame by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val l = object : androidx.media3.common.Player.Listener {
+            override fun onRenderedFirstFrame() { firstFrame = true }
+        }
+        player.addListener(l)
+        onDispose { player.removeListener(l) }
+    }
+
     // entra a Inicio en cuanto el video llega a 3 s o termina; el tope evita quedarse si no pudiera reproducirse
     LaunchedEffect(player) {
         val start = android.os.SystemClock.uptimeMillis()
@@ -130,7 +140,7 @@ fun SonoraSplashScreen(onFinished: () -> Unit) {
                     }
                 },
                 onRelease = { it.player = null },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (firstFrame) 1f else 0f }
             )
         }
     }
