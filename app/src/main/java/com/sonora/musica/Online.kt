@@ -1,5 +1,8 @@
 package com.sonora.musica
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.MediaFormat
@@ -217,6 +220,70 @@ object YouTube {
                 if (done == before) throw IOException("La descarga se cortó")
                 if (total <= 0) break
             }
+        }
+    }
+}
+
+/**
+ * Radio: al tocar una canción desde Buscar, lo que sigue viene de "Siguientes" de YouTube Music
+ * (otros temas del mismo estilo), no de los demás resultados que repiten el texto buscado.
+ */
+object Radio {
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+    private val heard = HashSet<String>()      // ids ya sonados o encolados
+    private val titles = ArrayList<String>()   // títulos normalizados
+    private var job: kotlinx.coroutines.Job? = null
+    var active = false
+        private set
+
+    private fun norm(t: String) = t.lowercase()
+        .replace(Regex("[(\\[].*?[)\\]]"), " ")
+        .replace(Regex("(?i)\\b(official|video|audio|lyrics?|letra|en vivo|live|remaster(ed)?|hd|hq)\\b"), " ")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    private fun repeated(title: String): Boolean {
+        val n = norm(title)
+        if (n.isEmpty()) return false
+        return titles.any { it == n || (it.length >= 6 && n.length >= 6 && (it.contains(n) || n.contains(it))) }
+    }
+
+    private fun note(s: Song) { s.remoteId?.let { heard += it }; titles += norm(s.title) }
+
+    /** Empieza a sonar solo esta canción y llena la cola con su radio. */
+    fun start(s: Song) {
+        Ui.play(listOf(s))
+        active = true
+        heard.clear(); titles.clear()
+        note(s)
+        fill(s)
+    }
+
+    fun stop() { active = false; job?.cancel() }
+
+    /** Al acercarse al final de la cola, pide más a partir de la canción que suena. */
+    fun extendIfNeeded() {
+        if (!active) return
+        val c = Ui.controller ?: return
+        val cur = Ui.current() ?: return
+        cur.remoteId?.let { if (it !in heard) { heard += it; titles += norm(cur.title) } }
+        if (c.mediaItemCount - 1 - c.currentMediaItemIndex <= 2) fill(cur)
+    }
+
+    private fun fill(seed: Song) {
+        val id = seed.remoteId?.takeIf { !it.startsWith("q:") } ?: return
+        if (job?.isActive == true) return
+        job = scope.launch {
+            val tracks = try {
+                withContext(Dispatchers.IO) { YouTubeMusic(null).radio(id) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return@launch }
+            val fresh = ArrayList<Song>()
+            for (t in tracks) {
+                if (t.videoId in heard || repeated(t.title) || t.durationMs <= 0) continue
+                heard += t.videoId; titles += norm(t.title)
+                fresh += t.song()
+                if (fresh.size >= 25) break
+            }
+            if (active && fresh.isNotEmpty()) Ui.enqueueMany(fresh)
         }
     }
 }

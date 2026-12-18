@@ -95,7 +95,7 @@ fun LazyListScope.onlineResults(nav: Nav) {
     val results = OnlineSearch.results
     // "online-" evita claves repetidas con los resultados del teléfono
     itemsIndexed(results, key = { _, s -> "online-${s.id}" }) { i, s ->
-        OnlineRow(s, nav) { Ui.useVideo(OnlineSearch.videos); Ui.play(results, i) }
+        OnlineRow(s, nav) { Ui.useVideo(OnlineSearch.videos); Radio.start(s) }
     }
     if (OnlineSearch.loading) item {
         Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Accent) }

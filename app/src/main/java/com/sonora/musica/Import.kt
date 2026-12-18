@@ -194,6 +194,20 @@ class YouTubeMusic(private val cookie: String?) {
         }
     }
 
+    /** "Siguientes" de YouTube Music: la radio del tema (RDAMVM), con canciones del mismo estilo. */
+    fun radio(videoId: String): List<OnlineTrack> {
+        val body = JSONObject().put("videoId", videoId).put("playlistId", "RDAMVM$videoId").put("isAudioOnly", true)
+            .put("watchEndpointMusicSupportedConfigs", JSONObject().put("watchEndpointMusicConfig",
+                JSONObject().put("hasPersistentPlaylistPanel", true).put("musicVideoType", "MUSIC_VIDEO_TYPE_ATV")))
+        return findAll(post("next", body), "playlistPanelVideoRenderer").mapNotNull { r ->
+            val id = r.optString("videoId").ifEmpty { return@mapNotNull null }
+            val title = r.optJSONObject("title")?.let { text(it) }.orEmpty().ifEmpty { return@mapNotNull null }
+            val artist = runs(r.optJSONObject("longBylineText")).firstOrNull().orEmpty().removeSuffix(" - Topic")
+            val ms = seconds(runs(r.optJSONObject("lengthText")).joinToString("")) * 1000
+            OnlineTrack(id, title, artist, ms, thumbnail(r.optJSONObject("thumbnail")))
+        }
+    }
+
     /** Primera página de browseId y todas las que sigan. */
     private fun pages(browseId: String, each: (JSONObject) -> Unit) {
         var response = post("browse", JSONObject().put("browseId", browseId))

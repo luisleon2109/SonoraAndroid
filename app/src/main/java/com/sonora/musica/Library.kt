@@ -65,7 +65,7 @@ data class Song(
                     .setTitle(title)
                     .setArtist(artist.ifBlank { null })
                     .setAlbumTitle(album.ifBlank { null })
-                    .setArtworkUri((Covers.customFile(this)?.absolutePath ?: artUrl)?.let { if (it.startsWith("http")) Uri.parse(it) else Uri.fromFile(File(it)) })
+                    .setArtworkUri((Covers.customFile(this)?.absolutePath ?: artUrl)?.let { if (it.startsWith("http")) Uri.parse(upgradeGoogleThumbnail(it)) else Uri.fromFile(File(it)) })
                     .build()
             )
             .build()
@@ -280,8 +280,15 @@ object Art {
         val b = try {
             if (custom != null) decodeFile(custom.absolutePath, short)
             else if (art != null && art.startsWith("http")) {
-                Http.client.newCall(okhttp3.Request.Builder().url(art).build()).execute()
-                    .use { r -> if (r.isSuccessful) decode(r.body!!.bytes(), short) else null }
+                var got: Bitmap? = null
+                for (u in thumbnailChain(art, big)) {
+                    got = try {
+                        Http.client.newCall(okhttp3.Request.Builder().url(u).build()).execute()
+                            .use { r -> if (r.isSuccessful) decode(r.body!!.bytes(), short) else null }
+                    } catch (e: java.io.IOException) { null }
+                    if (got != null) break
+                }
+                got
             } else if (art != null) {
                 var f = decodeFile(art, short)
                 // las descargas antiguas guardaron una miniatura pequeña: se cambia por la de alta resolución

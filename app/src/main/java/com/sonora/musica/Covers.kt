@@ -116,3 +116,29 @@ fun CoverPicker() {
         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 }
+
+private val googleSize = Regex("=[wsh]\\d.*$")
+private val ytimg = Regex("^https?://i\\.ytimg\\.com/vi(?:_webp)?/([\\w-]{11})/")
+
+private fun isGoogleThumb(url: String) = (url.contains("googleusercontent.com") || url.contains("ggpht.com")) && googleSize.containsMatchIn(url)
+
+/** Miniaturas de YouTube Music (=w120-h120, =s120…) pedidas a 800 px. Las demás no se tocan. */
+fun upgradeGoogleThumbnail(url: String): String = if (isGoogleThumb(url)) url.replace(googleSize, "=w800-h800-l90-rj") else url
+
+/** La versión de más resolución de una miniatura: 800 px en YouTube Music y maxresdefault en YouTube. */
+fun upgradeThumbnailUrl(url: String): String {
+    if (isGoogleThumb(url)) return upgradeGoogleThumbnail(url)
+    return ytimg.find(url)?.let { "https://i.ytimg.com/vi/${it.groupValues[1]}/maxresdefault.jpg" } ?: url
+}
+
+/**
+ * Direcciones para probar en orden. Si un video no tiene maxresdefault se cae a hq720, sddefault o la original.
+ * En listas (pequeñas) no se baja la imagen enorme: solo se evitan las miniaturas de 120 px.
+ */
+fun thumbnailChain(url: String, big: Boolean): List<String> {
+    if (isGoogleThumb(url)) return listOf(upgradeGoogleThumbnail(url), url)
+    val id = ytimg.find(url)?.groupValues?.get(1) ?: return listOf(url)
+    val base = "https://i.ytimg.com/vi/$id"
+    return if (big) listOf("$base/maxresdefault.jpg", "$base/hq720.jpg", "$base/sddefault.jpg", url, "$base/hqdefault.jpg").distinct()
+    else listOf("$base/hq720.jpg", url).distinct()
+}

@@ -118,6 +118,7 @@ object Ui {
         override fun onEvents(player: Player, events: Player.Events) {
             sync()
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) saveQueue()
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) Radio.extendIfNeeded()
             if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) savePosition()
         }
         override fun onCues(cueGroup: CueGroup) {
@@ -224,6 +225,7 @@ object Ui {
     fun play(list: List<Song>, index: Int = 0, shuffled: Boolean = shuffle) {
         val c = controller ?: return
         if (list.isEmpty()) return
+        Radio.stop()
         saveShuffle(shuffled)
         remember(list)
         val start = index.coerceIn(0, list.size - 1)
@@ -335,6 +337,15 @@ object Ui {
         val here = playing.order
         val following = (0 until c.mediaItemCount).map { c.getMediaItemAt(it).order }.filter { it > here }.minOrNull() ?: (here + 1)
         c.addMediaItem(c.currentMediaItemIndex + 1, s.item(videoMode).withOrder((here + following) / 2))
+    }
+
+    /** Agrega varias al final de la cola, en ese orden. */
+    fun enqueueMany(list: List<Song>) {
+        val c = controller ?: return
+        if (list.isEmpty() || c.mediaItemCount == 0) return
+        remember(list)
+        val last = (0 until c.mediaItemCount).maxOf { c.getMediaItemAt(it).order }
+        c.addMediaItems(list.mapIndexed { i, s -> s.item(videoMode).withOrder(last + 1 + i) })
     }
 
     fun enqueue(s: Song) {
